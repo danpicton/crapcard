@@ -29,6 +29,10 @@ A collection of notes whose cards are studied together.
 A user's grading of a card during study, which affects when that card is due
 again.
 
+**Review ahead**:
+A review of a card before its scheduled due day. It counts as a review and may
+change when the card is due again.
+
 **Suspended card**:
 A card the user has taken out of the study queue until they resume it.
 
