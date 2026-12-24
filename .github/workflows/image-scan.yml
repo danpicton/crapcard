@@ -1,0 +1,59 @@
+name: Image scan
+
+on:
+  pull_request:
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Trivy
+    runs-on: ubuntu-latest
+
+    env:
+      # Only vulnerabilities that an update can fix fail the run.
+      TRIVY_SCANNERS: vuln
+      TRIVY_SEVERITY: HIGH,CRITICAL
+      TRIVY_IGNORE_UNFIXED: "true"
+      TRIVY_EXIT_CODE: "1"
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # aquasecurity/trivy-action is avoided on purpose: GHSA-69fq-xp46-6x23.
+      - name: Read the pinned Trivy image
+        run: |
+          image=$(awk '$1 == "FROM" { print $2 }' .github/trivy/Dockerfile)
+          if [[ ! "$image" =~ ^ghcr\.io/aquasecurity/trivy:[0-9.]+@sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Trivy is not pinned as tag@sha256: $image"
+            exit 1
+          fi
+          echo "TRIVY_IMAGE=$image" >> "$GITHUB_ENV"
+
+      - name: Build the image
+        if: github.event_name == 'pull_request'
+        run: |
+          mkdir "$RUNNER_TEMP/scan"
+          docker build -t crapcard:scan .
+          docker save -o "$RUNNER_TEMP/scan/image.tar" crapcard:scan
+
+      - name: Scan the built image
+        if: github.event_name == 'pull_request'
+        run: |
+          docker run --rm \
+            -e TRIVY_SCANNERS -e TRIVY_SEVERITY -e TRIVY_IGNORE_UNFIXED -e TRIVY_EXIT_CODE \
+            -v "$RUNNER_TEMP/scan:/scan:ro" \
+            "$TRIVY_IMAGE" image --input /scan/image.tar
+
+      - name: Scan the published image
+        if: github.event_name != 'pull_request'
+        run: |
+          docker run --rm \
+            -e TRIVY_SCANNERS -e TRIVY_SEVERITY -e TRIVY_IGNORE_UNFIXED -e TRIVY_EXIT_CODE \
+            "$TRIVY_IMAGE" image "ghcr.io/$GITHUB_REPOSITORY_OWNER/crapcard:latest"
