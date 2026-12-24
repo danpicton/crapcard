@@ -5,7 +5,7 @@ A spaced-repetition flashcard app, in the shape of [crapnote](https://github.com
 | Layer | Technology |
 |---|---|
 | Frontend | Svelte 5 (SvelteKit), Milkdown, Vitest |
-| Backend | Go 1.24, `net/http` stdlib router |
+| Backend | Go 1.26, `net/http` stdlib router |
 | CLI | Python 3 standard library; uses the HTTP API |
 | Scheduling | [FSRS](https://github.com/open-spaced-repetition/go-fsrs) via `go-fsrs/v3` |
 | Database | SQLite (images stored as blobs alongside everything else) |
@@ -172,7 +172,7 @@ weights without the review pipeline noticing.
 
 ## Prerequisites
 
-- Go 1.24 (`go version`)
+- Go 1.26.12+ (`go version`)
 - gcc / build-essential (required for `mattn/go-sqlite3` CGO)
 - Node 22+ / npm
 
@@ -241,6 +241,18 @@ The whole thing was built test-first, red then green, one vertical slice at a
 time. Follow [the testing workflow](docs/testing.md) for future changes.
 See [the glossary](GLOSSARY.md) for domain terms and [the ADRs](docs/adr/)
 for architectural decisions.
+
+## Releases and updates
+
+Push a `v1.2.3` tag to publish `ghcr.io/danpicton/crapcard:1.2.3` (also
+`v1.2.3` and `latest`) and create the GitHub release. A published version is
+never overwritten; release a new one instead.
+
+Dependabot checks weekly for Go, npm, base image and GitHub Actions updates.
+Trivy scans the image on every pull request, and the published `latest` weekly
+or on demand (**Actions → Image scan**). It fails on HIGH or CRITICAL
+vulnerabilities that have a fix. Its version is pinned in
+[`.github/trivy/Dockerfile`](.github/trivy/Dockerfile).
 
 ---
 
