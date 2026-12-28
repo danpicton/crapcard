@@ -17,7 +17,15 @@ updates:
       interval: weekly
     cooldown:
       default-days: 5
+    ignore:
+      # typescript-eslint does not support anything newer yet.
+      - dependency-name: typescript
+        versions: [">=6.1.0"]
     groups:
+      # These need each other's new major versions, so they must move together.
+      sveltekit-major:
+        patterns: ["@sveltejs/*", vite, typescript]
+        update-types: [major]
       npm-minor-patch:
         update-types: [minor, patch]
 
