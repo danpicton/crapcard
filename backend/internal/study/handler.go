@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/danpicton/crapcard/internal/auth"
 	"github.com/danpicton/crapcard/internal/cards"
@@ -298,7 +299,7 @@ func (h *Handler) Suspend(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if len(req.Reason) > MaxReasonLen {
+	if utf8.RuneCountInString(req.Reason) > MaxReasonLen {
 		httpx.WriteError(w, http.StatusBadRequest, "suspend reason is too long")
 		return
 	}
@@ -313,8 +314,8 @@ func (h *Handler) Suspend(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// MaxReasonLen bounds a flag or suspend reason: a note to your future self, not an
-// essay.
+// MaxReasonLen bounds a flag or suspend reason, in characters: a note to your
+// future self, not an essay.
 const MaxReasonLen = 2000
 
 // Flag handles POST /api/cards/{id}/flag with {"flagged": bool, "reason": "…"}.
@@ -335,7 +336,7 @@ func (h *Handler) Flag(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if len(req.Reason) > MaxReasonLen {
+	if utf8.RuneCountInString(req.Reason) > MaxReasonLen {
 		httpx.WriteError(w, http.StatusBadRequest, "flag reason is too long")
 		return
 	}

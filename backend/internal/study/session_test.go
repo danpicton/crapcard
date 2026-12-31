@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/danpicton/crapcard/internal/cards"
 	"github.com/danpicton/crapcard/internal/srs"
+	"github.com/danpicton/crapcard/internal/study"
 )
 
 // queueBody is the slice of the queue payload these tests read.
@@ -167,5 +169,19 @@ func TestUndoTakesBackTheNamedCard(t *testing.T) {
 	rec = e.serve(t, e.user, http.MethodPost, "/api/study/undo", `{"card_id":`+itoa(mine)+`}`)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("second undo = %d, want 204", rec.Code)
+	}
+}
+
+func TestReasonLengthIsCountedInCharacters(t *testing.T) {
+	// The form allows 2000 characters; an accented one is still one.
+	e := newEnv(t)
+	e.addNote(t, "ciao", "hello", false)
+	id := e.queue(t, "/api/decks/"+itoa(e.deck)+"/study/queue").Cards[0].CardID
+	body := `{"flagged":true,"suspended":true,"reason":"` + strings.Repeat("è", study.MaxReasonLen) + `"}`
+	for _, action := range []string{"flag", "suspend"} {
+		rec := e.serve(t, e.user, http.MethodPost, "/api/cards/"+itoa(id)+"/"+action, body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s = %d %s", action, rec.Code, rec.Body.String())
+		}
 	}
 }
