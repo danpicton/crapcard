@@ -1,11 +1,13 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
+	import '../app.css';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { theme } from '$lib/stores/theme.svelte';
 	import { auth } from '$lib/stores/auth.svelte';
 	import { prefs } from '$lib/stores/prefs.svelte';
 	import { sync } from '$lib/stores/sync.svelte';
+	import { clearCachedQueues } from '$lib/stores/session.svelte';
 	import { api } from '$lib/api';
 
 	let { children } = $props();
@@ -29,9 +31,14 @@
 	// Routes reachable without a session.
 	const publicRoutes = ['/login', '/setup'];
 
+	// The outbox replays as whoever is signed in, so it waits for that: on
+	// load, and again after signing in.
+	$effect(() => {
+		if (auth.signedIn) untrack(() => sync.init());
+	});
+
 	onMount(async () => {
 		theme.init();
-		sync.init();
 		await auth.refresh();
 		if (auth.signedIn) await prefs.load();
 
@@ -49,7 +56,9 @@
 	});
 
 	async function signOut() {
+		sync.pause();
 		await auth.logout();
+		clearCachedQueues();
 		await goto('/login');
 	}
 </script>
@@ -157,8 +166,8 @@
 	.sync-badge {
 		font-size: 0.75rem;
 		padding: 0.125rem 0.5rem;
-		border-radius: 999px;
-		background: var(--bg-hover);
+		border-radius: var(--radius-pill);
+		background: var(--bg-select);
 		color: var(--text-2);
 		margin-right: auto;
 	}
@@ -176,18 +185,14 @@
 	}
 
 	nav a,
-	.link {
+	nav .link {
+		font-size: inherit;
 		color: var(--text-2);
 		text-decoration: none;
-		background: none;
-		border: none;
-		padding: 0;
-		font: inherit;
-		cursor: pointer;
 	}
 
 	nav a:hover,
-	.link:hover {
+	nav .link:hover {
 		color: var(--accent-tx);
 	}
 
@@ -202,10 +207,6 @@
 		max-width: 46rem;
 		margin: 0 auto;
 		padding: 1.5rem 1.25rem 4rem;
-	}
-
-	.muted {
-		color: var(--text-3);
 	}
 
 	@media (max-width: 640px) {

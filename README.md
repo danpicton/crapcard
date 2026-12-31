@@ -13,7 +13,9 @@ A spaced-repetition flashcard app, in the shape of [crapnote](https://github.com
 
 Themes, layout conventions and project structure deliberately mirror crapnote —
 same seven themes, same CSS custom properties, same `data-theme` mechanism — so
-the two apps look and feel like siblings.
+the two apps look and feel like siblings. Themes live in `frontend/src/app.html`;
+the buttons, links, inputs and pills every screen shares are in
+`frontend/src/app.css`, so screens only set layout.
 
 ---
 
@@ -45,7 +47,8 @@ the two apps look and feel like siblings.
   is easy to spot.
 - **Autosave.** The card editor saves itself as you type — a new card is
   created the moment both sides have content, and every pause persists the
-  latest wording. The only buttons left are Done and Preview.
+  latest wording, as does moving to another card or page. Done keeps the
+  editor open while only one side is written; Discard throws it away.
 - **Decks.** A note belongs to one deck; study sessions are per-deck, with a
   paginated card list. Set **New cards / day** when creating or editing a deck
   (blank means unlimited, zero means reviews only). The cap counts distinct
@@ -57,7 +60,8 @@ the two apps look and feel like siblings.
   whole due queue in one go and grades from a local copy, persisted across
   restarts — so reviewing keeps working with no network, including the
   learning loop ("Again" brings the card back minutes later, placed by its
-  own FSRS preview) and undo. A service worker keeps the app shell openable
+  own FSRS preview) and undo. Learning cards stay in the queue across a
+  reload. A service worker keeps the app shell openable
   offline and caches card images as they are seen. Everything that must
   reach the server — answers, autosaved edits, new cards — goes into a
   persistent outbox, replayed in order on reconnect; the top bar shows
@@ -79,10 +83,14 @@ the two apps look and feel like siblings.
   answers.
 - **Undo.** The most recent answer can be taken back — the card returns,
   revealed, ready to be graded properly. Repeat to step further back.
+- **One review per showing.** An answer names the review it saw; if the card
+  was graded in another tab or on another device since, the late one is
+  refused and the session moves on.
 - **Keyboard review.** Space reveals, 1–4 grade (space again for Good, with a
-  beat of cooldown so a held key cannot grade unread cards), U undoes.
+  beat of cooldown so a held key cannot grade unread cards), U undoes. On a
+  focused button, Space and Enter press that button.
 - **Signing in lands on a card.** The next thing due, from the deck you were
-  last working through.
+  last working through, then deck to deck until nothing is due.
 - **Multi-user.** Sessions, per-user scoping on every query.
 - **Command-line authoring.** The Python CLI can list and create decks, list
   note types, and add, list or preview cards through the same HTTP API.
@@ -277,11 +285,11 @@ All routes need a session cookie except `/healthz` and the setup/login handshake
 | `GET` | `/api/study/next` | Next due card from any deck, or `204` if none |
 | `GET` | `/api/study/queue` | Every due card in the deck you'd land on, rendered, or `204` |
 | `GET` | `/api/decks/{id}/study/next` | Next due card in one deck, or `204` |
-| `GET` | `/api/decks/{id}/study/queue` | Every due card in one deck, rendered (empty list when none) |
+| `GET` | `/api/decks/{id}/study/queue` | Every due card in one deck, then those still in learning, rendered (empty list when none) |
 | `GET` | `/api/decks/{id}/study/counts` | Queue counts, with new cards capped by today’s remaining allowance |
 | `POST` | `/api/decks/{id}/study/more` | Add `{"count": 1..1000}` new cards to today’s allowance and return the queue |
-| `POST` | `/api/cards/{id}/answer` | `{"rating": 1..4}` |
-| `POST` | `/api/study/undo` | Revert the latest answer; returns the card, or `204` if nothing to undo |
+| `POST` | `/api/cards/{id}/answer` | `{"rating": 1..4}`, optionally `"reps"` from the queued card: `409` if it has been reviewed since |
+| `POST` | `/api/study/undo` | Revert the latest answer, or with `{"card_id"}` only if it was that card’s; returns the card, or `204` if nothing to undo |
 
 Deck create/update accepts `daily_new_limit` (`-1` unlimited, `0` reviews only,
 or a positive integer up to 100000). Omitting it on update preserves the setting.

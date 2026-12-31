@@ -8,6 +8,18 @@
 		     bar) sits on top of the keyboard instead of underneath it. -->
 		<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content" />
 		<meta name="theme-color" content="#faf8f4" />
+		<!-- Before first paint, or every load flashes the base theme. The store
+		     (theme.svelte.ts) owns the choice; this only reads it, with the same
+		     key and default. -->
+		<script>
+			(function () {
+				var t = null;
+				try {
+					t = localStorage.getItem('crapcard-theme');
+				} catch (e) {}
+				document.documentElement.setAttribute('data-theme', t || 'verdana');
+			})();
+		</script>
 		<link rel="manifest" href="%sveltekit.assets%/manifest.json" />
 		<link rel="preconnect" href="https://fonts.googleapis.com" />
 		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
@@ -45,20 +57,38 @@
 
 				--text:       #1a1612;
 				--text-2:     #3a332a;
-				--text-3:     #7a7267;
+				--text-3:     #6f675d;
 				--text-4:     #a89f92;
 
 				--accent:     #e45c3a;
 				--accent-dk:  #c94a28;
 				--accent-lt:  rgba(228, 92, 58, 0.08);
-				--accent-tx:  #c94a28;
+				--accent-tx:  #b43f20;
 
-				--danger:     #c2574a;
+				--danger:     #a8402f;
 				--danger-bg:  #fbeee9;
 				--danger-bd:  #e8c0b4;
 
 				--focus-ring: rgba(228, 92, 58, 0.2);
 				--shadow:     0 4px 16px rgba(0, 0, 0, 0.10);
+
+				/* Text on an --accent fill */
+				--on-accent:  #ffffff;
+				--on-danger:  var(--bg);
+
+				/* Corners: boxed controls, surfaces, count pills */
+				--radius-control: 4px;
+				--radius-card:    6px;
+				--radius-pill:    999px;
+
+				/* Grades follow spaced-repetition convention (Anki's) — red,
+				   amber, green, blue — in shades that read as text on this
+				   theme's surfaces. Dark and coloured themes bring their own. */
+				--grade-again: #b93a2f;
+				--grade-hard:  #8f5f0a;
+				--grade-good:  #2c7a3f;
+				--grade-easy:  #2a68ad;
+				--flag:        #a87012;
 
 				/* ── Gesture / sync semantic colours (fixed, no dark variant) ─ */
 				--gesture-pin:     #C99A2E;
@@ -68,6 +98,18 @@
 				--gesture-lock:    #566B7B;
 				--sync-synced:     #5E8E6E;
 				--sync-offline:    #C0432A;
+			}
+
+			[data-theme="dark"],
+			[data-theme="rosso"] {
+				/* Native controls and scrollbars follow suit */
+				color-scheme: dark;
+
+				--grade-again: #ec7468;
+				--grade-hard:  #d0912b;
+				--grade-good:  #57ab69;
+				--grade-easy:  #5a9be0;
+				--flag:        #d0912b;
 			}
 
 			[data-theme="dark"] {
@@ -124,15 +166,27 @@
 
 				--text:       #21242e;   /* carbon navy on light chrome */
 				--text-2:     #21242e;
-				--text-3:     #3d4f97;   /* chrome-indigo secondary labels */
+				--text-3:     #171f47;   /* deep chrome-indigo secondary labels */
 				--text-4:     #60619c;   /* muted indigo, recessed chrome */
 
 				--accent:     #f68d1f;   /* signal orange — every "forward" cue */
 				--accent-dk:  #e48600;   /* nav gold — pressed state */
 				--accent-lt:  rgba(236, 171, 55, 0.25);  /* amber wash */
 				--accent-tx:  #21242e;
+				--on-accent:  #21242e;   /* carbon on orange; white washes out */
 
-				--danger:     #e60012;   /* Nintendo red doubles as alert */
+				--grade-again: #6b0810;
+				--grade-hard:  #452700;
+				--grade-good:  #063515;
+				--grade-easy:  #1a2470;
+				--flag:        #5c2c00;
+
+				--radius-control: 2px;
+				--radius-card:    2px;
+				--radius-pill:    2px;
+
+				--danger:     #a3000d;   /* Nintendo red doubles as alert */
+				--on-danger:  #ffffff;
 				--danger-bg:  #f6ccd0;
 				--danger-bd:  #e60012;
 
@@ -151,19 +205,20 @@
 			}
 
 			/* Silkscreen-legend voice: uppercase Arial Bold with tracking on
-			   every control; beveled-chip depth (bright top edge, hard indigo
+			   every boxed control — quiet links stay quiet; beveled-chip depth (bright top edge, hard indigo
 			   shadow line beneath) instead of flat fills. */
-			[data-theme="console-2001"] button {
+			[data-theme="console-2001"] :is(.primary, .secondary, .answer-label) {
 				text-transform: uppercase;
 				letter-spacing: 0.5px;
 				font-weight: 700;
-				border-radius: 2px;
+			}
+			[data-theme="console-2001"] :is(.primary, .secondary, .answer-button, .undo-button) {
 				box-shadow:
 					inset 0 1px 0 rgba(255, 255, 255, 0.5),
 					inset 0 -1px 0 rgba(33, 36, 46, 0.3),
 					0 1px 0 #3d4f97;
 			}
-			[data-theme="console-2001"] button:active {
+			[data-theme="console-2001"] :is(.primary, .secondary, .answer-button, .undo-button):active {
 				box-shadow:
 					inset 0 1px 0 rgba(33, 36, 46, 0.3),
 					inset 0 -1px 0 rgba(255, 255, 255, 0.35);
@@ -235,16 +290,20 @@
 				--border-hi:  #666666;
 
 				--text:       #ffffff;   /* ink */
-				--text-2:     #969696;   /* default running text */
+				--text-2:     #9b9b9b;   /* default running text */
 				--text-3:     #8f8f8f;   /* muted-soft */
 				--text-4:     #666666;   /* muted captions */
 
 				--accent:     #da291c;   /* racing red — used scarcely */
 				--accent-dk:  #b01e0a;   /* press state */
 				--accent-lt:  rgba(218, 41, 28, 0.12);
-				--accent-tx:  #da291c;
+				--accent-tx:  #ff6a5c;   /* the red lifted to read as small text */
 
-				--danger:     #f13a2c;   /* validation warning */
+				--radius-control: 0;
+				--radius-card:    0;
+				--radius-pill:    0;
+
+				--danger:     #f5584b;   /* validation warning */
 				--danger-bg:  #2a1210;
 				--danger-bd:  #7a221b;
 
@@ -282,7 +341,11 @@
 				--accent-lt:  rgba(218, 41, 28, 0.08);
 				--accent-tx:  #b01e0a;
 
-				--danger:     #f13a2c;
+				--radius-control: 0;
+				--radius-card:    0;
+				--radius-pill:    0;
+
+				--danger:     #b01e0a;
 				--danger-bg:  #fdeae8;
 				--danger-bd:  #f0b3ac;
 
@@ -290,13 +353,12 @@
 				--shadow:     0 4px 8px rgba(0, 0, 0, 0.1);  /* single soft tier */
 			}
 
-			/* CTA voice: uppercase, 1.4px tracking, sharp 0px corners */
-			[data-theme="rosso"] button,
-			[data-theme="bianco"] button {
+			/* CTA voice: uppercase, 1.4px tracking (corners are the tokens') */
+			[data-theme="rosso"] :is(.primary, .secondary, .answer-label),
+			[data-theme="bianco"] :is(.primary, .secondary, .answer-label) {
 				text-transform: uppercase;
 				letter-spacing: 1.4px;
 				font-weight: 700;
-				border-radius: 0;
 			}
 
 			/* Form inputs are the one place a small radius is allowed (4px) */
@@ -388,29 +450,30 @@
 				--accent-lt:  #f0f0f0;
 				--accent-tx:  #000000;
 
-				--danger:     #ff0000;   /* pure red */
+				--radius-control: 0;
+				--radius-card:    0;
+				--radius-pill:    0;
+
+				--danger:     #d60000;   /* pure red, dark enough to read */
 				--danger-bg:  #ffffff;
-				--danger-bd:  #ff0000;
+				--danger-bd:  #d60000;
 
 				--focus-ring: rgba(0, 0, 0, 0.4);
 				--shadow:     none;      /* no shadows — ever */
 			}
 
 			/* Buttons: square blocks, uppercase with 2px tracking */
-			[data-theme="rawblock"] button {
+			[data-theme="rawblock"] :is(.primary, .secondary, .answer-label) {
 				text-transform: uppercase;
 				letter-spacing: 2px;
 				font-weight: 600;
-				border-radius: 0;
 			}
 			/* The signature full inversion on the primary action: black block
 			   flips to white-on-black-border. html prefix outranks component
 			   stylesheets, which load after this inline block. */
-			html[data-theme="rawblock"] .btn-primary {
-				border: 3px solid #000000;
-			}
-			html[data-theme="rawblock"] .btn-primary:hover:not(:disabled) {
+			html[data-theme="rawblock"] .primary:hover:not(:disabled) {
 				background: #ffffff;
+				border-color: #000000;
 				color: #000000;
 			}
 
@@ -432,7 +495,7 @@
 
 			/* Hyperlink blue is reserved for bare links (styled anchors keep
 			   their component colours via higher-specificity class rules) */
-			[data-theme="rawblock"] a {
+			:where([data-theme="rawblock"] a) {
 				color: #0000ff;
 			}
 
@@ -500,9 +563,12 @@
 				--accent:     #059669;   /* sage — CTAs, highlights, interactive */
 				--accent-dk:  #047857;   /* hover fill */
 				--accent-lt:  rgba(5, 150, 105, 0.1);  /* sage tint for positive states */
-				--accent-tx:  #059669;   /* sage links */
+				--accent-tx:  #047857;   /* sage links */
 
-				--danger:     #ef4444;
+				--radius-control: 8px;
+				--radius-card:    10px;
+
+				--danger:     #c81e1e;
 				--danger-bg:  #fef2f2;
 				--danger-bd:  #fecaca;
 
@@ -511,9 +577,7 @@
 				--shadow:     0 4px 16px rgba(15, 23, 42, 0.07);
 			}
 
-			/* Soft 8px rounding on every control conveys approachable calm */
-			[data-theme="verdana"] button {
-				border-radius: 8px;
+			[data-theme="verdana"] :is(.primary, .secondary) {
 				font-weight: 500;
 			}
 			/* Tab buttons keep square edges so their active underline stays
@@ -529,10 +593,10 @@
 				background-color: #ffffff;
 			}
 
-			/* Sage is the interactive voice on bare links (styled anchors
-			   keep their component colours via higher-specificity rules) */
-			[data-theme="verdana"] a {
-				color: #059669;
+			/* Sage is the interactive voice on bare links (:where keeps
+			   it weaker than any class, so .primary and .link win) */
+			:where([data-theme="verdana"] a) {
+				color: #047857;
 			}
 
 			/* Editor: Plus Jakarta Sans headings over DM Sans body */
@@ -643,6 +707,7 @@
 				background: var(--bg);
 				color: var(--text);
 				font-family: var(--sans);
+				accent-color: var(--accent);
 			}
 
 			/* Taps act immediately: no double-tap-to-zoom delay on controls,

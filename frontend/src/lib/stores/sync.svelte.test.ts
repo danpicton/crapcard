@@ -165,3 +165,133 @@ describe('card action outbox entries', () => {
 		expect(s.pending).toBe(0);
 	});
 });
+
+describe('an outbox that changes while it is being replayed', () => {
+	const input = (front: string) => ({
+		deck_id: 1,
+		type: 'basic',
+		reversed: false,
+		fields: { front, back: 'b' },
+	});
+
+	/** A server call held open until the test releases it. */
+	function held<T>(mock: ReturnType<typeof vi.fn>, value: T) {
+		let release = () => {};
+		mock.mockImplementationOnce(() => new Promise<T>((r) => (release = () => r(value))));
+		return () => release();
+	}
+
+	beforeEach(() => localStorage.clear());
+
+	it('will not withdraw an answer that is already on its way', async () => {
+		// Withdrawing it locally would leave the server holding an answer the
+		// session believes was undone, and drop whatever is queued behind it.
+		const deps = testDeps();
+		const release = held(deps.answerCard, {});
+		const s = createSyncStore(deps);
+		const id = s.queueAnswer(1, 3);
+		s.queueAnswer(2, 4);
+		const flushed = s.flush();
+
+		expect(s.removeAnswer(id)).toBe(false);
+		release();
+		await flushed;
+		expect(deps.answerCard).toHaveBeenCalledTimes(2);
+	});
+
+	it('sends an edit made while the previous save of that note was in flight', async () => {
+		const deps = testDeps();
+		const release = held(deps.updateNote, { id: 7 });
+		const s = createSyncStore(deps);
+		s.queueNoteUpdate(7, input('old'));
+		const flushed = s.flush();
+		s.queueNoteUpdate(7, input('new'));
+		release();
+		await flushed;
+
+		expect(deps.updateNote).toHaveBeenLastCalledWith(7, input('new'));
+		expect(s.pending).toBe(0);
+	});
+
+	it('turns an edit made while its note was being created into an update', async () => {
+		const deps = testDeps();
+		const release = held(deps.createNote, { id: 42 });
+		const s = createSyncStore(deps);
+		s.queueNoteCreate('ref', input('old'));
+		const flushed = s.flush();
+		s.queueNoteCreate('ref', input('new'));
+		release();
+		await flushed;
+
+		expect(deps.createNote).toHaveBeenCalledTimes(1);
+		expect(deps.updateNote).toHaveBeenCalledWith(42, input('new'));
+	});
+
+	it('lets every caller of flush wait for the replay under way', async () => {
+		const deps = testDeps();
+		const release = held(deps.answerCard, {});
+		const s = createSyncStore(deps);
+		s.queueAnswer(1, 3);
+		void s.flush();
+		const second = s.flush().then(() => s.pending);
+		release();
+		expect(await second).toBe(0);
+	});
+});
+
+describe('an outbox the server cannot take yet', () => {
+	beforeEach(() => localStorage.clear());
+
+	it('keeps everything when the session has expired, until the next sign-in', async () => {
+		const deps = testDeps();
+		deps.answerCard.mockRejectedValueOnce(new ApiError(401, 'authentication required'));
+		const s = createSyncStore(deps);
+		s.queueAnswer(1, 3);
+		await s.flush();
+		expect(s.pending).toBe(1);
+
+		// Nothing retries behind the sign-in page.
+		await s.flush();
+		expect(deps.answerCard).toHaveBeenCalledTimes(1);
+
+		s.init();
+		await vi.waitFor(() => expect(s.pending).toBe(0));
+	});
+
+	it('tries again by itself after a server error', async () => {
+		vi.useFakeTimers();
+		try {
+			const deps = testDeps();
+			deps.answerCard.mockRejectedValueOnce(new ApiError(500, 'boom'));
+			const s = createSyncStore(deps);
+			s.queueAnswer(1, 3);
+			await s.flush();
+			expect(s.pending).toBe(1);
+
+			await vi.advanceTimersByTimeAsync(15_000);
+			expect(s.pending).toBe(0);
+			s.reset();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('treats a gateway with no server behind it as offline', async () => {
+		const deps = testDeps();
+		deps.answerCard.mockRejectedValue(new ApiError(502, 'bad gateway'));
+		const s = createSyncStore(deps);
+		s.queueAnswer(1, 3);
+		await s.flush();
+		expect(s.online).toBe(false);
+		expect(s.pending).toBe(1);
+		s.reset();
+	});
+
+	it('replays an answer with the state of the card it was given to', async () => {
+		const deps = testDeps();
+		const s = createSyncStore(deps);
+		s.queueAnswer(1, 3, 5);
+		await s.flush();
+		expect(deps.answerCard).toHaveBeenCalledWith(1, 3, 5);
+	});
+});

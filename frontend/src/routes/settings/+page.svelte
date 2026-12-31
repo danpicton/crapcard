@@ -5,7 +5,7 @@
 	import { auth } from '$lib/stores/auth.svelte';
 </script>
 
-<h1>Settings</h1>
+<h1 class="page-title">Settings</h1>
 
 {#if auth.user}
 	<p class="muted small">Signed in as {auth.user.username}.</p>
@@ -49,12 +49,6 @@
 </section>
 
 <style>
-	h1 {
-		font-family: var(--serif);
-		font-size: 1.75rem;
-		margin: 0 0 0.25rem;
-	}
-
 	h2 {
 		font-family: var(--serif);
 		font-size: 1.125rem;
@@ -79,27 +73,13 @@
 	}
 
 	select {
-		font: inherit;
 		font-size: 0.875rem;
-		padding: 0.35rem 0.6rem;
-		border: 1px solid var(--border-md);
-		border-radius: 4px;
-		background: var(--bg-alt);
-		color: var(--text);
 		cursor: pointer;
 		min-width: 14rem;
 	}
 
-	select:hover {
-		background: var(--bg-hover);
-	}
-
-	.muted {
-		color: var(--text-3);
-	}
-
-	.small {
-		font-size: 0.8125rem;
+	p {
+		margin: 0.25rem 0 0;
 	}
 
 	@media (max-width: 640px) {
@@ -116,7 +96,6 @@
 		select {
 			min-width: 0;
 			width: 100%;
-			padding: 0.55rem 0.6rem;
 		}
 	}
 </style>

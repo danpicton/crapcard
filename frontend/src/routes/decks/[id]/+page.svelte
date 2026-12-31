@@ -2,10 +2,10 @@
 	import { onMount, tick } from 'svelte';
 	import { slide } from 'svelte/transition';
 	import { page } from '$app/state';
-	import { goto } from '$app/navigation';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import {
 		api,
-		ApiError,
+		isNetworkFailure,
 		type CardSummary,
 		type Deck,
 		type Note,
@@ -23,6 +23,8 @@
 	import PauseIcon from '$lib/components/PauseIcon.svelte';
 	import SpadeIcon from '$lib/components/SpadeIcon.svelte';
 	import FlagCardModal from '$lib/components/FlagCardModal.svelte';
+	import CountModal from '$lib/components/CountModal.svelte';
+	import ConfirmModal from '$lib/components/ConfirmModal.svelte';
 	import CardPreviewModal from '$lib/components/CardPreviewModal.svelte';
 	import MaskEditorModal from '$lib/components/MaskEditorModal.svelte';
 
@@ -51,7 +53,16 @@
 	// Which note's per-card manager is unfolded, if any.
 	let manageNoteId = $state<number | null>(null);
 	// The flag/suspend dialog, when open, and the card it is about.
-	let cardModal = $state<{ cardId: number; mode: 'flag' | 'suspend' } | null>(null);
+	let cardModal = $state<{ card: CardSummary; mode: 'flag' | 'suspend' } | null>(null);
+	// The card the bury dialog is about, if it is open.
+	let buryingId = $state<number | null>(null);
+	// What is waiting on a confirmation, if anything.
+	let confirming = $state<{
+		title: string;
+		message: string;
+		action: string;
+		run: () => void;
+	} | null>(null);
 
 	// The page size in force: the deck header's selector overrides the user's
 	// setting, which overrides the deployment default.
@@ -73,6 +84,7 @@
 	let maskSrc = $state<string | null>(null);
 	// The front editor, so the Cloze button can run the same command as Alt+C.
 	let frontEditor = $state<ReturnType<typeof Editor> | null>(null);
+	let backEditor = $state<ReturnType<typeof Editor> | null>(null);
 
 	// The note's type is never picked: it follows from what the note contains,
 	// re-detected on every save. Adding a {{c1::…}} or masking an image
@@ -140,8 +152,27 @@
 		}
 	});
 
-	async function autosave() {
-		if (!composing) return;
+	// One save at a time: a second one starting before the first has come back
+	// with the new note's id would create the note twice.
+	let saving: Promise<void> = Promise.resolve();
+
+	function autosave(): Promise<void> {
+		saving = saving.then(saveNow);
+		return saving;
+	}
+
+	/** Whether the composer holds anything the last save did not. */
+	function unsaved(): boolean {
+		return (
+			front !== lastSaved.front ||
+			back !== lastSaved.back ||
+			reversed !== lastSaved.reversed ||
+			JSON.stringify(occlusion) !== lastSaved.occlusion
+		);
+	}
+
+	async function saveNow() {
+		if (!composing || !unsaved()) return;
 		// A cloze note is complete with just its front — the deletions (or
 		// masks) are the answers, and the back is optional extra context.
 		const complete =
@@ -179,7 +210,7 @@
 			lastSaved = snapshot;
 			wasReversed = snapshot.reversed;
 		} catch (err) {
-			if (err instanceof ApiError && err.status === 0) {
+			if (isNetworkFailure(err)) {
 				// Offline: park the save and keep typing.
 				sync.markOffline();
 				if (editingId !== null) {
@@ -202,16 +233,14 @@
 	 * including every review it has ever been given. Not a silent change. */
 	function onReversedToggle(event: Event) {
 		const box = event.target as HTMLInputElement;
-		if (
-			wasReversed &&
-			!box.checked &&
-			editingId !== null &&
-			!confirm(
-				'Turning off bidirectional deletes the reverse card and all of its review history. Continue?',
-			)
-		) {
+		if (wasReversed && !box.checked && editingId !== null) {
 			box.checked = true;
-			reversed = true;
+			confirming = {
+				title: 'Delete reverse card',
+				message: 'Delete the reverse card and its review history?',
+				action: 'Delete',
+				run: () => (reversed = false),
+			};
 			return;
 		}
 		reversed = box.checked;
@@ -224,8 +253,10 @@
 	let deckDescription = $state('');
 	let savingDeck = $state(false);
 
+	// The page stays up while it refreshes: an action on one row must not
+	// blank the list, fold it up and lose the reader's place — or remount an
+	// open composer under the cursor.
 	async function load() {
-		loading = true;
 		error = null;
 		try {
 			const [loadedDeck, page, loadedCounts, attention] = await Promise.all([
@@ -260,7 +291,7 @@
 		const editParam = page.url.searchParams.get('edit');
 		if (editParam !== null) {
 			try {
-				startEdit(await api.getNote(Number(editParam)));
+				await startEdit(await api.getNote(Number(editParam)));
 			} catch (err) {
 				error = err instanceof Error ? err.message : 'could not open the card';
 			}
@@ -302,7 +333,8 @@
 		composerEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 	}
 
-	function startNew() {
+	async function startNew() {
+		if (!(await settle())) return;
 		editingId = null;
 		pendingCreateRef = null;
 		front = '';
@@ -319,7 +351,13 @@
 		void revealComposer();
 	}
 
-	function startEdit(note: Note) {
+	async function startEdit(note: Note) {
+		if (composing) {
+			if (note.id === editingId) return void revealComposer();
+			if (!(await settle())) return;
+			// Saving may have changed what the list row was showing.
+			void load();
+		}
 		editingId = note.id;
 		pendingCreateRef = null;
 		front = note.fields.front ?? '';
@@ -341,14 +379,38 @@
 		return note.type === 'cloze' || note.type === 'image-cloze';
 	}
 
-	/** Close the composer: flush any pending edit, then refresh the list. */
-	async function done() {
+	/** Save now rather than after the pause in typing. */
+	function saveAtOnce(): Promise<void> {
 		if (saveTimer !== null) {
 			clearTimeout(saveTimer);
 			saveTimer = null;
 		}
-		await autosave();
-		if (saveStatus === 'failed') return; // Leave the composer open to retry.
+		frontEditor?.flush();
+		backEditor?.flush();
+		return autosave();
+	}
+
+	/** Save what the open composer holds. False when it must stay open: the
+	 * save failed, or half a card is written and closing would lose it. */
+	async function settle(): Promise<boolean> {
+		if (!composing) return true;
+		await saveAtOnce();
+		const halfWritten = unsaved() && !!(front.trim() || back.trim());
+		if (saveStatus === 'failed' || (saveStatus === 'incomplete' && halfWritten)) {
+			void revealComposer();
+			return false;
+		}
+		return true;
+	}
+
+	// Following a link out of the page closes the composer too.
+	beforeNavigate(() => {
+		if (composing) void saveAtOnce();
+	});
+
+	/** Close the composer: flush any pending edit, then refresh the list. */
+	async function done() {
+		if (!(await settle())) return;
 		const created = startedNew && (editingId !== null || pendingCreateRef !== null);
 		composing = false;
 		editingId = null;
@@ -365,8 +427,8 @@
 		await load();
 	}
 
-	/** Abandon a card that never had enough content to be created. */
-	function discard() {
+	/** Abandon whatever has not been saved. */
+	async function discard() {
 		if (saveTimer !== null) {
 			clearTimeout(saveTimer);
 			saveTimer = null;
@@ -374,6 +436,7 @@
 		composing = false;
 		editingId = null;
 		pendingCreateRef = null;
+		if (returnTo !== null) await goto(returnTo);
 	}
 
 	function startDeckEdit() {
@@ -394,6 +457,8 @@
 		try {
 			deck = await api.updateDeck(deckId, name, deckDescription.trim(), dailyNewLimit ?? -1);
 			editingDeck = false;
+			// A changed daily limit changes how many cards are waiting.
+			counts = await api.deckCounts(deckId).catch(() => counts);
 		} catch (err) {
 			error = err instanceof Error ? err.message : 'could not save the deck';
 		} finally {
@@ -401,12 +466,25 @@
 		}
 	}
 
+	function onConfirmed() {
+		const run = confirming?.run;
+		confirming = null;
+		run?.();
+	}
+
+	function confirmRemove(note: Note) {
+		const several = (note.cards?.length ?? 1) > 1;
+		confirming = {
+			title: several ? 'Delete note' : 'Delete card',
+			message: several
+				? 'Delete this note, all of its cards and their review history?'
+				: 'Delete this card and its review history?',
+			action: 'Delete',
+			run: () => void remove(note),
+		};
+	}
+
 	async function remove(note: Note) {
-		const message =
-			note.reversed || isClozeNote(note)
-				? 'Delete this note — all of its cards and their review history?'
-				: 'Delete this card and its review history?';
-		if (!confirm(message)) return;
 		try {
 			await api.deleteNote(note.id);
 			await load();
@@ -452,22 +530,20 @@
 		if (!target) return;
 		void cardAction(async () => {
 			if (choice.flag) {
-				await api.flagCard(target.cardId, true, target.mode === 'flag' ? choice.reason : '');
+				await api.flagCard(target.card.id, true, target.mode === 'flag' ? choice.reason : '');
 			}
 			if (choice.suspend) {
-				await api.suspendCard(target.cardId, true, target.mode === 'suspend' ? choice.reason : '');
+				await api.suspendCard(target.card.id, true, target.mode === 'suspend' ? choice.reason : '');
 			}
 		}, 'could not update the card');
 	}
 
-	function buryPrompt(cardId: number) {
-		const raw = prompt('Bury for how many days?', '3');
-		if (raw === null) return;
-		const days = Number(raw);
-		if (!Number.isInteger(days) || days < 1 || days > 365) return;
+	function onBury(days: number) {
+		const cardId = buryingId;
+		buryingId = null;
+		if (cardId === null) return;
 		void cardAction(() => api.buryCard(cardId, days), 'could not bury the card');
 	}
-
 </script>
 
 <a class="back" href="/decks">← All decks</a>
@@ -485,8 +561,16 @@
 				Description
 				<input bind:value={deckDescription} placeholder="optional" />
 			</label>
-			<label>New cards / day
-				<input type="number" min="0" max="100000" step="1" bind:value={dailyNewLimit} placeholder="Unlimited" />
+			<label>
+				New cards / day
+				<input
+					type="number"
+					min="0"
+					max="100000"
+					step="1"
+					bind:value={dailyNewLimit}
+					placeholder="Unlimited"
+				/>
 			</label>
 			<div class="composer-actions">
 				<button type="submit" class="primary" disabled={savingDeck}>
@@ -498,28 +582,30 @@
 	{:else}
 		<div class="head">
 			<div>
-				<h1>
-					{deck.name}
+				<div class="title-row">
+					<h1 class="page-title">{deck.name}</h1>
 					<button
 						type="button"
-						class="link rename"
+						class="link"
 						onclick={startDeckEdit}
 						aria-label="Edit this deck"
 					>
 						Edit
 					</button>
-				</h1>
+				</div>
 				{#if deck.description}<p class="muted small">{deck.description}</p>{/if}
 			</div>
 			<div class="head-actions">
 				{#if attentionCount > 0}
-					<a class="secondary attention" href="/decks/{deckId}/attention" title="Attention">
+					<a class="secondary" href="/decks/{deckId}/attention" title="Attention">
 						<FlagIcon title="" />
 						{attentionCount}
 					</a>
 				{/if}
 				{#if counts && counts.total > 0}
-					<a class="primary button" href="/decks/{deckId}/study">Study {counts.total}</a>
+					<a class="primary" href="/decks/{deckId}/study">Study {counts.total}</a>
+				{:else if counts && total > 0}
+					<a class="secondary" href="/decks/{deckId}/study">Study</a>
 				{/if}
 				<button type="button" class="secondary" onclick={startNew}>Add card</button>
 			</div>
@@ -577,7 +663,12 @@
 					<span>Back</span>
 					<div class="editor-shell">
 						{#key composerKey}
-							<Editor bind:value={back} placeholder="Back" onerror={(m) => (error = m)} />
+							<Editor
+								bind:this={backEditor}
+								bind:value={back}
+								placeholder="Back"
+								onerror={(m) => (error = m)}
+							/>
 						{/key}
 					</div>
 				</label>
@@ -599,7 +690,8 @@
 					<button type="button" class="secondary" onclick={() => (previewNoteId = editingId)}>
 						Preview
 					</button>
-				{:else if pendingCreateRef === null}
+				{/if}
+				{#if (editingId === null && pendingCreateRef === null) || saveStatus === 'incomplete'}
 					<button type="button" class="link" onclick={discard}>Discard</button>
 				{/if}
 				<span class="save-status muted small" role="status">{saveLabel[saveStatus]}</span>
@@ -676,7 +768,7 @@
 								Preview
 							</button>
 							<button type="button" class="link" onclick={() => startEdit(note)}>Edit</button>
-							<button type="button" class="link danger" onclick={() => remove(note)}>
+							<button type="button" class="link danger" onclick={() => confirmRemove(note)}>
 								Delete
 							</button>
 						</div>
@@ -710,7 +802,7 @@
 											<button
 												type="button"
 												class="link"
-												onclick={() => (cardModal = { cardId: c.id, mode: 'flag' })}
+												onclick={() => (cardModal = { card: c, mode: 'flag' })}
 											>
 												Flag
 											</button>
@@ -731,7 +823,7 @@
 											<button
 												type="button"
 												class="link"
-												onclick={() => (cardModal = { cardId: c.id, mode: 'suspend' })}
+												onclick={() => (cardModal = { card: c, mode: 'suspend' })}
 											>
 												Suspend
 											</button>
@@ -765,7 +857,7 @@
 												type="button"
 												class="link"
 												title="Hide this card for a number of days"
-												onclick={() => buryPrompt(c.id)}
+												onclick={() => (buryingId = c.id)}
 											>
 												Bury…
 											</button>
@@ -810,8 +902,31 @@
 {#if cardModal !== null}
 	<FlagCardModal
 		mode={cardModal.mode}
+		offerOther={cardModal.mode === 'flag' ? !cardModal.card.suspended : !cardModal.card.flagged}
 		onconfirm={onCardModalConfirm}
 		onclose={() => (cardModal = null)}
+	/>
+{/if}
+
+{#if buryingId !== null}
+	<CountModal
+		title="Bury card"
+		label="Days"
+		value={3}
+		max={365}
+		action="Bury"
+		onconfirm={onBury}
+		onclose={() => (buryingId = null)}
+	/>
+{/if}
+
+{#if confirming !== null}
+	<ConfirmModal
+		title={confirming.title}
+		message={confirming.message}
+		action={confirming.action}
+		onconfirm={onConfirmed}
+		onclose={() => (confirming = null)}
 	/>
 {/if}
 
@@ -828,24 +943,12 @@
 {/if}
 
 <style>
-	.back {
-		font-size: 0.8125rem;
-		color: var(--text-3);
-		text-decoration: none;
-	}
-
 	.head {
 		display: flex;
 		align-items: flex-start;
 		justify-content: space-between;
 		gap: 1rem;
 		margin: 0.75rem 0 1.5rem;
-	}
-
-	h1 {
-		font-family: var(--serif);
-		font-size: 1.75rem;
-		margin: 0;
 	}
 
 	h2 {
@@ -867,13 +970,14 @@
 	.composer {
 		background: var(--bg-alt);
 		border: 1px solid var(--border);
-		border-radius: 6px;
+		border-radius: var(--radius-card);
 		padding: 1rem;
 	}
 
-	.rename {
-		vertical-align: middle;
-		margin-left: 0.25rem;
+	.title-row {
+		display: flex;
+		align-items: baseline;
+		gap: 0.625rem;
 	}
 
 	.deck-edit {
@@ -882,7 +986,7 @@
 		gap: 0.75rem;
 		background: var(--bg-alt);
 		border: 1px solid var(--border);
-		border-radius: 6px;
+		border-radius: var(--radius-card);
 		padding: 1rem;
 		margin: 0.75rem 0 1.5rem;
 	}
@@ -893,15 +997,6 @@
 		gap: 0.25rem;
 		font-size: 0.8125rem;
 		color: var(--text-2);
-	}
-
-	.deck-edit input {
-		font: inherit;
-		padding: 0.5rem;
-		border: 1px solid var(--border);
-		border-radius: 4px;
-		background: var(--bg);
-		color: var(--text);
 	}
 
 	.field {
@@ -947,7 +1042,7 @@
 
 	.editor-shell {
 		border: 1px solid var(--border);
-		border-radius: 4px;
+		border-radius: var(--radius-control);
 		background: var(--bg);
 	}
 
@@ -985,7 +1080,7 @@
 		gap: 0.5rem;
 		padding: 0.75rem;
 		border: 1px solid var(--border);
-		border-radius: 4px;
+		border-radius: var(--radius-control);
 		background: var(--bg-alt);
 	}
 
@@ -1029,13 +1124,8 @@
 	}
 
 	.page-size select {
-		font: inherit;
 		font-size: 0.8125rem;
 		padding: 0.2rem 0.4rem;
-		border: 1px solid var(--border);
-		border-radius: 4px;
-		background: var(--bg);
-		color: var(--text);
 	}
 
 	.pager {
@@ -1044,11 +1134,6 @@
 		justify-content: center;
 		gap: 1rem;
 		margin-top: 1.25rem;
-	}
-
-	.pager button:disabled {
-		opacity: 0.45;
-		cursor: default;
 	}
 
 	.checkbox-label {
@@ -1084,12 +1169,6 @@
 		flex-shrink: 0;
 	}
 
-	.attention {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.375rem;
-	}
-
 	/* The per-note card manager unfolds full-width under the note row. */
 	.cards-manager {
 		list-style: none;
@@ -1122,75 +1201,7 @@
 		gap: 0.625rem;
 	}
 
-	.primary,
-	.button,
-	.secondary {
-		font: inherit;
-		font-size: 0.875rem;
-		padding: 0.4rem 0.9rem;
-		border-radius: 4px;
-		cursor: pointer;
-		text-decoration: none;
-		display: inline-block;
-		border: 1px solid var(--accent);
-		background: var(--accent);
-		color: #fff;
-	}
-
-	.secondary {
-		background: var(--bg);
-		color: var(--text);
-		border-color: var(--border-md);
-	}
-
-	.primary:hover,
-	.button:hover {
-		background: var(--accent-dk);
-	}
-
-	.secondary:hover {
-		background: var(--bg-hover);
-	}
-
-	.link {
-		background: none;
-		border: none;
-		padding: 0;
-		font: inherit;
-		font-size: 0.8125rem;
-		cursor: pointer;
-		color: var(--text-3);
-	}
-
-	.link:hover {
-		color: var(--accent-tx);
-	}
-
-	.danger:hover {
-		color: var(--danger);
-	}
-
-	.muted {
-		color: var(--text-3);
-	}
-
-	.small {
-		font-size: 0.8125rem;
-	}
-
-	.error {
-		color: var(--danger);
-		background: var(--danger-bg);
-		padding: 0.5rem 0.75rem;
-		border-radius: 4px;
-	}
-
 	@media (max-width: 640px) {
-		.back {
-			display: inline-block;
-			padding: 0.5rem 0.75rem 0.5rem 0;
-		}
-
 		.head {
 			flex-direction: column;
 			gap: 0.75rem;
@@ -1202,11 +1213,6 @@
 			align-items: center;
 			justify-content: flex-end;
 			width: 100%;
-		}
-
-		.head-actions .button,
-		.head-actions .secondary {
-			padding: 0.55rem 1.1rem;
 		}
 
 		.list-head {
@@ -1238,6 +1244,8 @@
 			flex-wrap: wrap;
 			justify-content: space-between;
 			gap: 0.25rem;
+			/* Pull the links' side padding out, so their text meets the edges. */
+			margin-inline: -0.375rem;
 		}
 
 		.note-actions .link {
@@ -1262,15 +1270,6 @@
 
 		.composer-actions {
 			flex-wrap: wrap;
-		}
-
-		.composer-actions .primary,
-		.composer-actions .secondary {
-			padding: 0.55rem 1.1rem;
-		}
-
-		.pager .secondary {
-			padding: 0.55rem 1.1rem;
 		}
 	}
 </style>

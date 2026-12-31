@@ -8,6 +8,7 @@
 		editorViewOptionsCtx,
 	} from '@milkdown/kit/core';
 	import { commonmark } from '@milkdown/kit/preset/commonmark';
+	import { getMarkdown } from '@milkdown/kit/utils';
 	import { gfm } from '@milkdown/kit/preset/gfm';
 	import { history } from '@milkdown/kit/plugin/history';
 	import { listener, listenerCtx } from '@milkdown/kit/plugin/listener';
@@ -27,6 +28,8 @@
 		 * image means masking areas of it, which is the parent's modal to open.
 		 */
 		onmaskrequest?: (src: string) => void;
+		/** Called once the content is on screen; creation is asynchronous. */
+		onready?: () => void;
 	}
 
 	let {
@@ -35,6 +38,7 @@
 		readonly = false,
 		onerror = () => {},
 		onmaskrequest,
+		onready,
 	}: Props = $props();
 
 	/**
@@ -47,18 +51,34 @@
 		});
 	}
 
+	/**
+	 * Bring `value` up to date now. Milkdown reports edits a moment after they
+	 * are made; whoever is about to read `value` for the last time cannot wait.
+	 */
+	export function flush() {
+		if (editor) report(editor.action(getMarkdown()));
+	}
+
+	function report(markdown: string) {
+		// A late report from an editor already gone would land in whichever
+		// card its parent has moved on to.
+		if (destroyed || markdown === lastEmitted) return;
+		lastEmitted = markdown;
+		value = markdown;
+	}
+
 	let host = $state<HTMLDivElement | null>(null);
 	let editor: Editor | null = null;
+	let destroyed = false;
 
-	// The value Milkdown last reported. Used to tell an edit the user made from
-	// a value the parent pushed in, so the editor is not recreated on its own
-	// keystrokes — which would lose the cursor on every character.
+	// The markdown Milkdown last reported, to tell an edit from Milkdown's own
+	// spelling of the markdown it was given.
 	let lastEmitted = '';
 
 	onMount(async () => {
 		if (!host) return;
 
-		editor = await Editor.make()
+		const made = await Editor.make()
 			.config((ctx) => {
 				ctx.set(rootCtx, host);
 				ctx.set(defaultValueCtx, value);
@@ -70,10 +90,7 @@
 						'data-placeholder': placeholder,
 					},
 				}));
-				ctx.get(listenerCtx).markdownUpdated((_ctx, markdown) => {
-					lastEmitted = markdown;
-					value = markdown;
-				});
+				ctx.get(listenerCtx).markdownUpdated((_ctx, markdown) => report(markdown));
 			})
 			.use(commonmark)
 			.use(gfm)
@@ -83,9 +100,19 @@
 			.use(createClozePlugin(onmaskrequest))
 			.use(imageView)
 			.create();
+
+		// Quick grading can move past a card before its editor exists.
+		if (destroyed) {
+			void made.destroy();
+			return;
+		}
+		editor = made;
+		lastEmitted = made.action(getMarkdown());
+		onready?.();
 	});
 
 	onDestroy(() => {
+		destroyed = true;
 		editor?.destroy();
 		editor = null;
 	});

@@ -1,9 +1,5 @@
 <script lang="ts">
-	/**
-	 * Marks a flagged card. Fixed hue rather than a theme variable, like the
-	 * grade buttons: the themes carry no flag colour, and this reads on all
-	 * of them, light or dark.
-	 */
+	/** Marks a flagged card. */
 	interface Props {
 		/** Shown as a tooltip and to assistive technology. */
 		title?: string;
@@ -34,6 +30,6 @@
 	.icon {
 		display: inline-flex;
 		align-items: center;
-		color: #d0912b;
+		color: var(--flag);
 	}
 </style>

@@ -1,4 +1,4 @@
-import { api, ApiError, type NoteInput, type Note, type AnswerResult } from '$lib/api';
+import { api, ApiError, isNetworkFailure, type NoteInput, type Note, type AnswerResult } from '$lib/api';
 
 /**
  * Offline awareness and the outbox.
@@ -16,7 +16,7 @@ const OUTBOX_KEY = 'crapcard-outbox';
 const RECONNECT_PROBE_MS = 10_000;
 
 export type OutboxEntry =
-	| { id: string; kind: 'answer'; cardId: number; rating: number }
+	| { id: string; kind: 'answer'; cardId: number; rating: number; reps?: number }
 	| { id: string; kind: 'note-update'; noteId: number; input: NoteInput }
 	| { id: string; kind: 'note-create'; ref: string; input: NoteInput }
 	| { id: string; kind: 'card-suspend'; cardId: number; suspended: boolean; reason: string }
@@ -24,7 +24,7 @@ export type OutboxEntry =
 	| { id: string; kind: 'card-bury'; cardId: number; days: number };
 
 interface SyncDeps {
-	answerCard: (cardId: number, rating: number) => Promise<AnswerResult>;
+	answerCard: (cardId: number, rating: number, reps?: number) => Promise<AnswerResult>;
 	updateNote: (id: number, input: NoteInput) => Promise<Note>;
 	createNote: (input: NoteInput) => Promise<Note>;
 	suspendCard: (cardId: number, suspended: boolean, reason: string) => Promise<unknown>;
@@ -35,7 +35,7 @@ interface SyncDeps {
 }
 
 const defaultDeps: SyncDeps = {
-	answerCard: (cardId, rating) => api.answerCard(cardId, rating),
+	answerCard: (cardId, rating, reps) => api.answerCard(cardId, rating, reps),
 	updateNote: (id, input) => api.updateNote(id, input),
 	createNote: (input) => api.createNote(input),
 	suspendCard: (cardId, suspended, reason) => api.suspendCard(cardId, suspended, reason),
@@ -51,11 +51,6 @@ function newId(): string {
 	return crypto.randomUUID();
 }
 
-/** True for the failure shape that means "no network", not "server said no". */
-function isNetworkFailure(err: unknown): boolean {
-	return err instanceof ApiError && err.status === 0;
-}
-
 export function createSyncStore(deps: SyncDeps = defaultDeps) {
 	let online = $state(true);
 	let flushing = $state(false);
@@ -65,6 +60,13 @@ export function createSyncStore(deps: SyncDeps = defaultDeps) {
 	let created = $state<Record<string, number>>({});
 	let probeTimer: ReturnType<typeof setInterval> | null = null;
 	let listenersBound = false;
+	// The entry a request is carrying right now. It can no longer be edited or
+	// withdrawn: the server may already have acted on it.
+	let sending: string | null = null;
+	let replay: Promise<void> | null = null;
+	// Set when the session has expired: nothing can sync until init() runs
+	// again after signing in, and trying would only bounce off the login page.
+	let paused = false;
 
 	function persist() {
 		try {
@@ -122,7 +124,8 @@ export function createSyncStore(deps: SyncDeps = defaultDeps) {
 	async function send(entry: OutboxEntry): Promise<void> {
 		switch (entry.kind) {
 			case 'answer':
-				await deps.answerCard(entry.cardId, entry.rating);
+				if (entry.reps === undefined) await deps.answerCard(entry.cardId, entry.rating);
+				else await deps.answerCard(entry.cardId, entry.rating, entry.reps);
 				return;
 			case 'note-update':
 				await deps.updateNote(entry.noteId, entry.input);
@@ -130,6 +133,12 @@ export function createSyncStore(deps: SyncDeps = defaultDeps) {
 			case 'note-create': {
 				const note = await deps.createNote(entry.input);
 				created = { ...created, [entry.ref]: note.id };
+				// Typing carried on meanwhile: that is now an edit of this note.
+				outbox = outbox.map((e) =>
+					e.kind === 'note-create' && e.ref === entry.ref && e.id !== entry.id
+						? { id: e.id, kind: 'note-update', noteId: note.id, input: e.input }
+						: e,
+				);
 				return;
 			}
 			case 'card-suspend':
@@ -149,13 +158,23 @@ export function createSyncStore(deps: SyncDeps = defaultDeps) {
 	 * offline); an entry the server rejects outright — already-answered,
 	 * validation — is dropped, because retrying it forever would wedge
 	 * everything queued behind it.
+	 *
+	 * Everyone who asks while a replay is under way waits for that one.
 	 */
-	async function flush(): Promise<void> {
-		if (flushing) return;
+	function flush(): Promise<void> {
+		if (paused || outbox.length === 0) return Promise.resolve();
+		replay ??= drain().finally(() => {
+			replay = null;
+		});
+		return replay;
+	}
+
+	async function drain(): Promise<void> {
 		flushing = true;
 		try {
 			while (outbox.length > 0) {
 				const entry = outbox[0];
+				sending = entry.id;
 				try {
 					await send(entry);
 				} catch (err) {
@@ -165,15 +184,23 @@ export function createSyncStore(deps: SyncDeps = defaultDeps) {
 					}
 					if (err instanceof ApiError && err.status >= 500) {
 						// The server is there but unwell; try again later.
+						startProbe();
+						return;
+					}
+					if (err instanceof ApiError && err.unauthorized) {
+						// The work is fine, the session is not: hold on to it.
+						paused = true;
+						stopProbe();
 						return;
 					}
 					// Rejected on its merits (409 double answer, 404 deleted
 					// note): drop it and keep going.
 				}
-				outbox = outbox.slice(1);
+				outbox = outbox.filter((e) => e.id !== entry.id);
 				persist();
 			}
 		} finally {
+			sending = null;
 			flushing = false;
 		}
 	}
@@ -198,7 +225,9 @@ export function createSyncStore(deps: SyncDeps = defaultDeps) {
 
 		/** Restore the outbox and start watching connectivity. */
 		init() {
-			restore();
+			paused = false;
+			// What is in memory is at least as new as what is stored.
+			if (outbox.length === 0) restore();
 			if (!listenersBound && typeof window !== 'undefined') {
 				listenersBound = true;
 				window.addEventListener('online', () => markOnline());
@@ -214,18 +243,25 @@ export function createSyncStore(deps: SyncDeps = defaultDeps) {
 		markOnline,
 		flush,
 
+		/** Hold the outbox until init() runs again — nobody is signed in. */
+		pause() {
+			paused = true;
+			stopProbe();
+		},
+
 		/** Returns the entry's id so the caller can take the answer back
 		 * before it ever reaches the server. */
-		queueAnswer(cardId: number, rating: number): string {
+		queueAnswer(cardId: number, rating: number, reps?: number): string {
 			const id = newId();
-			outbox = [...outbox, { id, kind: 'answer', cardId, rating }];
+			outbox = [...outbox, { id, kind: 'answer', cardId, rating, reps }];
 			persist();
 			return id;
 		},
 
 		/** Remove a queued answer that was undone before syncing. False when
-		 * it already left the queue (a flush got there first). */
+		 * it already left the queue, or is leaving it right now. */
 		removeAnswer(id: string): boolean {
+			if (id === sending) return false;
 			const before = outbox.length;
 			outbox = outbox.filter((e) => !(e.kind === 'answer' && e.id === id));
 			if (outbox.length === before) return false;
@@ -255,7 +291,7 @@ export function createSyncStore(deps: SyncDeps = defaultDeps) {
 		 * note — only the newest content matters. */
 		queueNoteUpdate(noteId: number, input: NoteInput) {
 			const existing = outbox.findIndex(
-				(e) => e.kind === 'note-update' && e.noteId === noteId,
+				(e) => e.kind === 'note-update' && e.noteId === noteId && e.id !== sending,
 			);
 			const entry: OutboxEntry = { id: newId(), kind: 'note-update', noteId, input };
 			if (existing >= 0) {
@@ -271,7 +307,13 @@ export function createSyncStore(deps: SyncDeps = defaultDeps) {
 		/** Queue a note creation (or refresh a queued one's content), keyed by
 		 * the caller's ref so more typing keeps updating the same entry. */
 		queueNoteCreate(ref: string, input: NoteInput) {
-			const existing = outbox.findIndex((e) => e.kind === 'note-create' && e.ref === ref);
+			if (created[ref] !== undefined) {
+				this.queueNoteUpdate(created[ref], input);
+				return;
+			}
+			const existing = outbox.findIndex(
+				(e) => e.kind === 'note-create' && e.ref === ref && e.id !== sending,
+			);
 			const entry: OutboxEntry = { id: newId(), kind: 'note-create', ref, input };
 			if (existing >= 0) {
 				const next = [...outbox];
@@ -288,6 +330,7 @@ export function createSyncStore(deps: SyncDeps = defaultDeps) {
 			stopProbe();
 			online = true;
 			flushing = false;
+			paused = false;
 			outbox = [];
 			created = {};
 			localStorage.removeItem(OUTBOX_KEY);
