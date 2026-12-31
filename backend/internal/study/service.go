@@ -44,6 +44,12 @@ type Question struct {
 	Question string
 	Answer   string
 	State    srs.State
+	// Reps identifies the state the previews were computed from; an answer
+	// echoes it back so a stale one can be refused.
+	Reps uint64
+	// Due is when the card was scheduled for. Later than now only for a card
+	// waiting out a learning step.
+	Due time.Time
 	// Flagged rides along so the study screen can show the flag icon. The
 	// reason deliberately does not: it is only read in the flagged-cards view.
 	Flagged  bool
@@ -58,6 +64,10 @@ type AnswerResult struct {
 	Due      time.Time
 	State    srs.State
 	Counts   cards.Counts
+	// Reps and Previews describe the card's new state, so a card that comes
+	// straight back can be labelled and graded without another fetch.
+	Reps     uint64
+	Previews map[srs.Rating]Preview
 }
 
 // Service runs the study loop.
@@ -136,6 +146,8 @@ func (s *Service) render(ctx context.Context, userID int64, card *cards.Card, de
 		Question: rendered.Question,
 		Answer:   rendered.Answer,
 		State:    card.State.State,
+		Reps:     card.State.Reps,
+		Due:      card.State.Due,
 		Flagged:  card.Flagged,
 		Counts:   counts,
 		Previews: s.previews(card.State, h.Now),
@@ -171,8 +183,9 @@ type Queue struct {
 }
 
 // DeckQueue returns every card currently due in the deck, rendered and ready
-// — the offline client's study session. An empty deck is an empty list, not
-// an error.
+// — the offline client's study session — followed by the cards still waiting
+// out a learning step today, so leaving the study screen mid-loop and coming
+// back does not drop them. An empty deck is an empty list, not an error.
 func (s *Service) DeckQueue(ctx context.Context, userID, deckID int64, h cards.Horizon) (*Queue, error) {
 	deck, err := s.decks.Get(ctx, userID, deckID)
 	if err != nil {
@@ -183,6 +196,11 @@ func (s *Service) DeckQueue(ctx context.Context, userID, deckID int64, h cards.H
 	if err != nil {
 		return nil, err
 	}
+	waiting, err := s.cards.Waiting(ctx, userID, deckID, h, MaxQueueSize-len(due))
+	if err != nil {
+		return nil, err
+	}
+	due = append(due, waiting...)
 
 	counts, err := s.cards.Counts(ctx, userID, deckID, h)
 	if err != nil {
@@ -206,6 +224,10 @@ func (s *Service) DeckQueue(ctx context.Context, userID, deckID int64, h cards.H
 func (s *Service) QueueAnywhere(ctx context.Context, userID int64, h cards.Horizon) (*Queue, error) {
 	deckID, err := s.cards.NextDeckToStudy(ctx, userID, h)
 	if errors.Is(err, cards.ErrNotFound) {
+		// Nothing due this minute, but a learning step may end later today.
+		deckID, err = s.cards.NextDeckToStudy(ctx, userID, h.EndOfDay())
+	}
+	if errors.Is(err, cards.ErrNotFound) {
 		// Keep a capped deck on the finished screen so Study more is available.
 		deckID, err = s.cards.NextDeckToStudy(ctx, userID, h, true)
 	}
@@ -221,7 +243,13 @@ func (s *Service) QueueAnywhere(ctx context.Context, userID int64, h cards.Horiz
 // Undo reverts the user's most recent answer and hands the card back,
 // rendered and revealed, so it can simply be graded again.
 func (s *Service) Undo(ctx context.Context, userID int64, h cards.Horizon) (*Question, error) {
-	cardID, err := s.cards.UndoLastReview(ctx, userID)
+	return s.UndoCard(ctx, userID, 0, h)
+}
+
+// UndoCard is Undo for the latest answer to one particular card; zero means
+// the latest answer to any.
+func (s *Service) UndoCard(ctx context.Context, userID, onlyCardID int64, h cards.Horizon) (*Question, error) {
+	cardID, err := s.cards.UndoReview(ctx, userID, onlyCardID)
 	if err != nil {
 		return nil, err
 	}
@@ -247,12 +275,23 @@ func (s *Service) previews(state srs.CardState, now time.Time) map[srs.Rating]Pr
 
 // Answer applies a rating to a card and persists the result.
 func (s *Service) Answer(ctx context.Context, userID, cardID int64, rating srs.Rating, h cards.Horizon) (*AnswerResult, error) {
+	return s.AnswerSeen(ctx, userID, cardID, nil, rating, h)
+}
+
+// AnswerSeen is Answer for a client that says which state of the card it was
+// looking at, by rep count. An answer to a state the card has since left is
+// cards.ErrStaleReview: a second tab, or an offline replay of an answer that
+// did arrive. Nil skips the check.
+func (s *Service) AnswerSeen(ctx context.Context, userID, cardID int64, seenReps *uint64, rating srs.Rating, h cards.Horizon) (*AnswerResult, error) {
 	card, err := s.cards.Get(ctx, userID, cardID)
 	if err != nil {
 		return nil, err
 	}
 	if card.Suspended {
 		return nil, ErrCardSuspended
+	}
+	if seenReps != nil && *seenReps != card.State.Reps {
+		return nil, cards.ErrStaleReview
 	}
 
 	res := s.sched.Review(card.State, h.Now, rating)
@@ -271,6 +310,8 @@ func (s *Service) Answer(ctx context.Context, userID, cardID int64, rating srs.R
 		Due:      res.Card.Due,
 		State:    res.Card.State,
 		Counts:   counts,
+		Reps:     res.Card.Reps,
+		Previews: s.previews(res.Card, h.Now),
 	}, nil
 }
 

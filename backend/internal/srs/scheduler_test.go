@@ -1,6 +1,7 @@
 package srs_test
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -205,4 +206,19 @@ func TestParseRatingRejectsOutOfRange(t *testing.T) {
 			t.Fatalf("ParseRating(%d): %v", v, err)
 		}
 	}
+}
+
+func TestSchedulerIsSafeForConcurrentUse(t *testing.T) {
+	// One scheduler serves every request; meaningful under -race.
+	s := srs.NewScheduler(srs.DefaultParams())
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.Preview(srs.NewCard(), time.Now())
+			s.Review(srs.NewCard(), time.Now(), srs.RatingGood)
+		}()
+	}
+	wg.Wait()
 }

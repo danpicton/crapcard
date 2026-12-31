@@ -331,6 +331,44 @@ func (r *Repository) Due(ctx context.Context, userID, deckID int64, h Horizon, l
 	return list, rows.Err()
 }
 
+// Waiting returns the deck's cards sitting out a learning step that ends later
+// today, soonest first. Counts already includes them — they are still in
+// flight for this session — so a queue without them would call a deck finished
+// while its counts say otherwise.
+func (r *Repository) Waiting(ctx context.Context, userID, deckID int64, h Horizon, limit int) ([]*Card, error) {
+	if limit <= 0 {
+		return []*Card{}, nil
+	}
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT `+cardColumns+` FROM cards
+		 WHERE user_id=? AND deck_id=? AND suspended=0 AND `+notBuriedClause+`
+		 AND state IN (?, ?) AND due>? AND due<?
+		 ORDER BY due, id
+		 LIMIT ?`,
+		userID, deckID, h.Now.UTC(), int(srs.StateLearning), int(srs.StateRelearning),
+		h.Now.UTC(), h.ReviewDueBefore.UTC(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("waiting cards: %w", err)
+	}
+	defer rows.Close()
+
+	list := []*Card{}
+	for rows.Next() {
+		c, err := scanCard(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan card: %w", err)
+		}
+		list = append(list, c)
+	}
+	return list, rows.Err()
+}
+
+// EndOfDay is the horizon at the last moment of the same local day: what will
+// have come due by the time the day is out.
+func (h Horizon) EndOfDay() Horizon {
+	return Horizon{Now: h.ReviewDueBefore.Add(-time.Second), ReviewDueBefore: h.ReviewDueBefore}
+}
+
 // NextDeckToStudy picks which deck to open a study session in when the user
 // has not chosen one — landing them straight on a card after signing in.
 //
@@ -481,9 +519,16 @@ func (r *Repository) ApplyReview(ctx context.Context, userID, cardID int64, prev
 // exactly the state the review log snapshotted, and the log entry disappears
 // as if the answer had never been given. Returns the card's id.
 //
-// Only the single latest review (across all the user's decks) is undoable —
-// this is the study screen's "oops, wrong button", not history editing.
+// This is the study screen's "oops, wrong button", not history editing: only
+// the latest review is ever undoable.
 func (r *Repository) UndoLastReview(ctx context.Context, userID int64) (int64, error) {
+	return r.UndoReview(ctx, userID, 0)
+}
+
+// UndoReview is UndoLastReview narrowed to one card, so a session takes back
+// its own answer even when another device has answered something since. A zero
+// cardID means whichever card was answered last.
+func (r *Repository) UndoReview(ctx context.Context, userID, onlyCardID int64) (int64, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("begin undo tx: %w", err)
@@ -501,8 +546,8 @@ func (r *Repository) UndoLastReview(ctx context.Context, userID int64) (int64, e
 		`SELECT id, card_id, prev_due, prev_stability, prev_difficulty,
 		        prev_elapsed_days, prev_scheduled_days, prev_reps, prev_lapses,
 		        prev_state, prev_last_review
-		 FROM review_log WHERE user_id=? ORDER BY id DESC LIMIT 1`,
-		userID,
+		 FROM review_log WHERE user_id=? AND (?=0 OR card_id=?) ORDER BY id DESC LIMIT 1`,
+		userID, onlyCardID, onlyCardID,
 	).Scan(&logID, &cardID, &prevDue,
 		&nullFloat{&prev.Stability}, &nullFloat{&prev.Difficulty},
 		&nullUint{&prev.ElapsedDays}, &nullUint{&prev.ScheduledDays},
