@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/danpicton/crapcard/internal/auth"
 	"github.com/danpicton/crapcard/internal/cards"
@@ -100,12 +102,21 @@ func writeQueue(w http.ResponseWriter, q *Queue) {
 }
 
 // Undo handles POST /api/study/undo: revert the most recent answer and hand
-// the card back so it can be graded again. 204 when there is nothing to undo
+// the card back so it can be graded again. {"card_id": n} narrows it to that
+// card's latest answer; without one it is the latest answer to any. 204 when there is nothing to undo
 // — that is the state a fresh session starts in, not an error.
 func (h *Handler) Undo(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFromContext(r.Context())
 
-	q, err := h.svc.Undo(r.Context(), u.ID, h.horizon(r))
+	var req struct {
+		CardID int64 `json:"card_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	q, err := h.svc.UndoCard(r.Context(), u.ID, req.CardID, h.horizon(r))
 	if errors.Is(err, cards.ErrNothingToUndo) {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -175,15 +186,6 @@ func (h *Handler) NextAnywhere(w http.ResponseWriter, r *http.Request) {
 
 // questionJSON is a Question in the study API's card shape.
 func questionJSON(q *Question) map[string]any {
-	previews := make(map[string]any, len(q.Previews))
-	for rating, p := range q.Previews {
-		previews[rating.String()] = map[string]any{
-			"interval_seconds": int64(p.Interval.Seconds()),
-			"label":            FormatInterval(p.Interval),
-			"due":              p.Due,
-		}
-	}
-
 	return map[string]any{
 		"card_id":   q.CardID,
 		"note_id":   q.NoteID,
@@ -193,10 +195,25 @@ func questionJSON(q *Question) map[string]any {
 		"question":  q.Question,
 		"answer":    q.Answer,
 		"state":     q.State.String(),
+		"reps":      q.Reps,
+		"due":       q.Due,
 		"flagged":   q.Flagged,
 		"counts":    countsJSON(q.Counts),
-		"previews":  previews,
+		"previews":  previewsJSON(q.Previews),
 	}
+}
+
+// previewsJSON is what each answer would do, keyed by rating name.
+func previewsJSON(previews map[srs.Rating]Preview) map[string]any {
+	out := make(map[string]any, len(previews))
+	for rating, p := range previews {
+		out[rating.String()] = map[string]any{
+			"interval_seconds": int64(p.Interval.Seconds()),
+			"label":            FormatInterval(p.Interval),
+			"due":              p.Due,
+		}
+	}
+	return out
 }
 
 func writeQuestion(w http.ResponseWriter, q *Question) {
@@ -220,7 +237,9 @@ func (h *Handler) Counts(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, countsJSON(counts))
 }
 
-// Answer handles POST /api/cards/{id}/answer with {"rating": 1..4}.
+// Answer handles POST /api/cards/{id}/answer with {"rating": 1..4, "reps": n}.
+// Reps is optional: the rep count the client saw, so that an answer to a card
+// which has been answered since is a 409 rather than a second review.
 func (h *Handler) Answer(w http.ResponseWriter, r *http.Request) {
 	u := auth.UserFromContext(r.Context())
 	cardID, ok := httpx.PathID(r, "id")
@@ -230,7 +249,8 @@ func (h *Handler) Answer(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Rating int `json:"rating"`
+		Rating int     `json:"rating"`
+		Reps   *uint64 `json:"reps"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "invalid request body")
@@ -242,7 +262,7 @@ func (h *Handler) Answer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := h.svc.Answer(r.Context(), u.ID, cardID, rating, h.horizon(r))
+	res, err := h.svc.AnswerSeen(r.Context(), u.ID, cardID, req.Reps, rating, h.horizon(r))
 	if err != nil {
 		writeStudyError(w, err)
 		return
@@ -254,6 +274,8 @@ func (h *Handler) Answer(w http.ResponseWriter, r *http.Request) {
 		"interval_label":   FormatInterval(res.Interval),
 		"due":              res.Due,
 		"state":            res.State.String(),
+		"reps":             res.Reps,
+		"previews":         previewsJSON(res.Previews),
 		"counts":           countsJSON(res.Counts),
 	})
 }
@@ -277,7 +299,7 @@ func (h *Handler) Suspend(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if len(req.Reason) > MaxReasonLen {
+	if utf8.RuneCountInString(req.Reason) > MaxReasonLen {
 		httpx.WriteError(w, http.StatusBadRequest, "suspend reason is too long")
 		return
 	}
@@ -292,8 +314,8 @@ func (h *Handler) Suspend(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// MaxReasonLen bounds a flag or suspend reason: a note to your future self, not an
-// essay.
+// MaxReasonLen bounds a flag or suspend reason, in characters: a note to your
+// future self, not an essay.
 const MaxReasonLen = 2000
 
 // Flag handles POST /api/cards/{id}/flag with {"flagged": bool, "reason": "…"}.
@@ -314,7 +336,7 @@ func (h *Handler) Flag(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if len(req.Reason) > MaxReasonLen {
+	if utf8.RuneCountInString(req.Reason) > MaxReasonLen {
 		httpx.WriteError(w, http.StatusBadRequest, "flag reason is too long")
 		return
 	}

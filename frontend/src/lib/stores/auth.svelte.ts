@@ -1,4 +1,26 @@
-import { api, ApiError, type User } from '$lib/api';
+import { api, ApiError, isNetworkFailure, type User } from '$lib/api';
+
+// Who was signed in on this device last, so the app opens offline as them
+// rather than on a sign-in form that cannot work.
+const USER_KEY = 'crapcard-user';
+
+function remember(user: User | null) {
+	try {
+		if (user) localStorage.setItem(USER_KEY, JSON.stringify(user));
+		else localStorage.removeItem(USER_KEY);
+	} catch {
+		// Storage unavailable: offline starts degrade, nothing else does.
+	}
+}
+
+function remembered(): User | null {
+	try {
+		const user = JSON.parse(localStorage.getItem(USER_KEY) ?? 'null') as User | null;
+		return user && typeof user.username === 'string' ? user : null;
+	} catch {
+		return null;
+	}
+}
 
 /**
  * Who is signed in.
@@ -26,13 +48,16 @@ function createAuthStore() {
 			return user !== null;
 		},
 
-		/** Ask the server who we are. A 401 simply means nobody. */
+		/** Ask the server who we are. A 401 simply means nobody; no server at
+		 * all means whoever it was last time — the cookie is still theirs. */
 		async refresh() {
 			error = null;
 			try {
 				user = await api.me();
+				remember(user);
 			} catch (err) {
-				user = null;
+				user = isNetworkFailure(err) ? remembered() : null;
+				if (err instanceof ApiError && err.unauthorized) remember(null);
 				// Not being logged in is the normal first visit, not a failure
 				// worth showing the user.
 				if (!(err instanceof ApiError && err.unauthorized)) {
@@ -46,6 +71,7 @@ function createAuthStore() {
 		async login(username: string, password: string) {
 			await api.login(username, password);
 			user = await api.me();
+			remember(user);
 			ready = true;
 		},
 
@@ -53,6 +79,7 @@ function createAuthStore() {
 			await api.setup(username, password);
 			await api.login(username, password);
 			user = await api.me();
+			remember(user);
 			ready = true;
 		},
 
@@ -65,11 +92,13 @@ function createAuthStore() {
 				// rather than leaving a stale user on screen.
 			}
 			user = null;
+			remember(null);
 			ready = true;
 		},
 
 		/** Test seam: forget everything. */
 		reset() {
+			remember(null);
 			user = null;
 			ready = false;
 			error = null;

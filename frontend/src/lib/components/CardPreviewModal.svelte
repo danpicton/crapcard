@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { api, type CardPreview } from '$lib/api';
 	import { templateLabel } from '$lib/cloze';
+	import Modal from '$lib/components/Modal.svelte';
 	import Editor from '$lib/components/Editor.svelte';
 	import BidirectionalIcon from '$lib/components/BidirectionalIcon.svelte';
 	import ClozeIcon from '$lib/components/ClozeIcon.svelte';
@@ -22,15 +23,9 @@
 
 	let cards = $state<CardPreview[] | null>(null);
 	let error = $state<string | null>(null);
-	let modalEl = $state<HTMLElement | null>(null);
 	// A bidirectional note shows one card at a time; the other is a click
 	// away rather than doubling the modal's height.
 	let activeIndex = $state(0);
-
-	// Focus lands in the dialog on open, so Escape and screen readers see it.
-	$effect(() => {
-		modalEl?.focus();
-	});
 
 	$effect(() => {
 		let cancelled = false;
@@ -47,10 +42,6 @@
 		};
 	});
 
-	function onKeydown(event: KeyboardEvent) {
-		if (event.key === 'Escape') onclose();
-	}
-
 	const label = templateLabel;
 
 	// Which glyph explains why this note has several cards.
@@ -59,107 +50,54 @@
 	);
 </script>
 
-<svelte:window onkeydown={onKeydown} />
-
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="backdrop" onclick={onclose}>
-	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-	<div
-		class="modal"
-		role="dialog"
-		tabindex="-1"
-		aria-modal="true"
-		aria-label="Card preview"
-		bind:this={modalEl}
-		onclick={(e) => e.stopPropagation()}
-	>
-		<header>
-			<h2>Preview</h2>
-			<button type="button" class="link" onclick={onclose} aria-label="Close preview">✕</button>
-		</header>
-
-		{#if error}
-			<p class="error">{error}</p>
-		{:else if cards === null}
-			<p class="muted">Building the preview…</p>
-		{:else}
-			{#if cards.length > 1}
-				<div class="card-tabs" role="tablist" aria-label="Cards of this note">
-					<span class="note-kind muted small">
-						{#if isCloze}<ClozeIcon />{:else}<BidirectionalIcon />{/if}
-					</span>
-					{#each cards as card, i (card.template)}
-						<button
-							type="button"
-							role="tab"
-							class="tab"
-							class:active={i === activeIndex}
-							aria-selected={i === activeIndex}
-							onclick={() => (activeIndex = i)}
-						>
-							{label(card.template)}
-						</button>
-					{/each}
-				</div>
-			{/if}
-
-			{#if cards[activeIndex]}
-				{#key cards[activeIndex].template}
-					<section class="preview-card">
-						{#if cards.length === 1}
-							<h3>{label(cards[activeIndex].template)}</h3>
-						{/if}
-
-						<div class="face">
-							<span class="face-label">Asks</span>
-							<Editor value={cards[activeIndex].question} readonly />
-						</div>
-						<div class="face">
-							<span class="face-label">Answer</span>
-							<Editor value={cards[activeIndex].answer} readonly />
-						</div>
-					</section>
-				{/key}
-			{/if}
+<Modal title="Preview" width="36rem" {onclose}>
+	{#if error}
+		<p class="error">{error}</p>
+	{:else if cards === null}
+		<p class="muted">Building the preview…</p>
+	{:else}
+		{#if cards.length > 1}
+			<div class="card-tabs" role="tablist" aria-label="Cards of this note">
+				<span class="note-kind muted small">
+					{#if isCloze}<ClozeIcon />{:else}<BidirectionalIcon />{/if}
+				</span>
+				{#each cards as card, i (card.template)}
+					<button
+						type="button"
+						role="tab"
+						class="tab"
+						class:active={i === activeIndex}
+						aria-selected={i === activeIndex}
+						onclick={() => (activeIndex = i)}
+					>
+						{label(card.template)}
+					</button>
+				{/each}
+			</div>
 		{/if}
-	</div>
-</div>
+
+		{#if cards[activeIndex]}
+			{#key cards[activeIndex].template}
+				<section class="preview-card">
+					{#if cards.length === 1}
+						<h3>{label(cards[activeIndex].template)}</h3>
+					{/if}
+
+					<div class="face">
+						<span class="face-label">Asks</span>
+						<Editor value={cards[activeIndex].question} readonly />
+					</div>
+					<div class="face">
+						<span class="face-label">Answer</span>
+						<Editor value={cards[activeIndex].answer} readonly />
+					</div>
+				</section>
+			{/key}
+		{/if}
+	{/if}
+</Modal>
 
 <style>
-	.backdrop {
-		position: fixed;
-		inset: 0;
-		background: rgba(0, 0, 0, 0.45);
-		display: flex;
-		align-items: flex-start;
-		justify-content: center;
-		padding: 3rem 1rem;
-		z-index: 50;
-		overflow-y: auto;
-	}
-
-	.modal {
-		background: var(--bg);
-		border: 1px solid var(--border-md);
-		border-radius: 6px;
-		width: 100%;
-		max-width: 36rem;
-		padding: 1.25rem;
-	}
-
-	header {
-		display: flex;
-		align-items: baseline;
-		justify-content: space-between;
-		margin-bottom: 0.75rem;
-	}
-
-	h2 {
-		font-family: var(--serif);
-		font-size: 1.25rem;
-		margin: 0;
-	}
-
 	h3 {
 		font-size: 0.8125rem;
 		font-weight: 600;
@@ -186,7 +124,7 @@
 		font-size: 0.8125rem;
 		padding: 0.25rem 0.75rem;
 		border: 1px solid var(--border);
-		border-radius: 999px;
+		border-radius: var(--radius-pill);
 		background: var(--bg);
 		color: var(--text-2);
 		cursor: pointer;
@@ -203,12 +141,12 @@
 	}
 
 	.preview-card {
-		margin-bottom: 1.5rem;
+		margin-bottom: 0;
 	}
 
 	.face {
 		border: 1px solid var(--border);
-		border-radius: 4px;
+		border-radius: var(--radius-control);
 		background: var(--bg-alt);
 		padding: 0.75rem;
 		margin-bottom: 0.5rem;
@@ -223,48 +161,11 @@
 		margin-bottom: 0.25rem;
 	}
 
-	.link {
-		background: none;
-		border: none;
-		padding: 0;
-		font: inherit;
-		cursor: pointer;
-		color: var(--text-3);
-	}
-
-	.link:hover {
-		color: var(--accent-tx);
-	}
-
-	.muted {
-		color: var(--text-3);
-	}
-
-	.small {
-		font-size: 0.8125rem;
-	}
-
-	.error {
-		color: var(--danger);
-		background: var(--danger-bg);
-		padding: 0.5rem 0.75rem;
-		border-radius: 4px;
+	.face:last-child {
+		margin-bottom: 0;
 	}
 
 	@media (max-width: 640px) {
-		.backdrop {
-			padding: 1rem 0.75rem;
-		}
-
-		.modal {
-			padding: 1rem;
-		}
-
-		header .link {
-			padding: 0.5rem 0.625rem;
-			margin: -0.5rem -0.625rem;
-		}
-
 		.card-tabs {
 			flex-wrap: wrap;
 		}

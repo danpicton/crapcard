@@ -1,11 +1,12 @@
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount } from 'svelte';
 	import { createSession } from '$lib/stores/session.svelte';
 	import { sync } from '$lib/stores/sync.svelte';
 	import { Rating } from '$lib/api';
 	import Editor from '$lib/components/Editor.svelte';
 	import FlagIcon from '$lib/components/FlagIcon.svelte';
 	import FlagCardModal from '$lib/components/FlagCardModal.svelte';
+	import CountModal from '$lib/components/CountModal.svelte';
 
 	/**
 	 * The whole review loop as one component, shared by the landing screen
@@ -43,14 +44,21 @@
 		revealedAt = Date.now();
 	}
 
-	// Which card-action dialog is open, if any. Null while studying.
-	let cardModal = $state<'flag' | 'suspend' | null>(null);
+	async function undo() {
+		await session.undo();
+		revealedAt = Date.now();
+	}
+
+	// Which dialog is open, if any. Null while studying.
+	let modal = $state<'flag' | 'suspend' | 'bury' | 'more' | null>(null);
+
+	let answerEl = $state<HTMLElement | null>(null);
 
 	// The reason goes to the action the dialog was opened for; the "also"
 	// action rides along without one.
 	function onCardAction(choice: { flag: boolean; reason: string; suspend: boolean }) {
-		const mode = cardModal;
-		cardModal = null;
+		const mode = modal;
+		modal = null;
 		if (mode === 'flag') {
 			void session.setFlag(true, choice.reason, choice.suspend);
 		} else if (mode === 'suspend') {
@@ -58,38 +66,33 @@
 		}
 	}
 
-	/** Bury for a stretch the user picks — "not tomorrow, but soon". */
-	function studyMore() {
-		const raw = prompt("How many new cards?", "10");
-		if (raw === null) return;
-		const count = Number(raw);
-		if (Number.isInteger(count) && count > 0 && count <= 1000) void session.studyMore(count);
-	}
-
-	function buryMore() {
-		const raw = prompt('Bury for how many days?', '3');
-		if (raw === null) return;
-		const days = Number(raw);
-		if (!Number.isInteger(days) || days < 1 || days > 365) return;
-		void session.bury(days);
+	function onCount(count: number) {
+		const mode = modal;
+		modal = null;
+		if (mode === 'bury') void session.bury(count);
+		else if (mode === 'more') void session.studyMore(count);
 	}
 
 	onMount(() => {
 		void session.start();
-		window.addEventListener('keydown', onKeydown);
 	});
 
 	// The moment the connection returns, replay the queued answers and pick
-	// the session back up without the user having to do anything.
+	// the session back up without the user having to do anything — including
+	// one that ran out offline, where the server may know of more.
 	$effect(() => {
-		if (sync.online && session.stalled && !session.submitting) {
-			void session.resume();
-		}
+		if (sync.online && (session.stalled || session.unverified)) void session.resume();
 	});
 
-	onDestroy(() => {
-		window.removeEventListener('keydown', onKeydown);
-	});
+	/**
+	 * A clicked button keeps focus, and would then swallow the next Space.
+	 * Clicks from the keyboard (detail 0) keep theirs: whoever tabbed here
+	 * expects to stay, and to have Space and Enter press what is focused.
+	 */
+	function onClick(event: MouseEvent) {
+		if (event.detail === 0) return;
+		(event.target as HTMLElement | null)?.closest<HTMLElement>('button, a')?.blur();
+	}
 
 	/**
 	 * Keyboard review: space reveals, then 1–4 grade (or space again for
@@ -99,16 +102,20 @@
 	 */
 	function onKeydown(event: KeyboardEvent) {
 		// A dialog owns the keyboard while it is open.
-		if (cardModal !== null) return;
+		if (modal !== null) return;
+		// Ctrl+1 switches browser tab, Cmd+U views source: not ours.
+		if (event.ctrlKey || event.metaKey || event.altKey) return;
 		const target = event.target as HTMLElement | null;
-		if (target?.isContentEditable || target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA')
-			return;
+		if (target?.isContentEditable || target?.closest?.('input, textarea, select')) return;
 		// A held key auto-repeats; each press must be deliberate.
 		if (event.repeat) return;
+		// Space and Enter press a focused control; only with nothing focused
+		// are they the reveal-and-grade shortcut.
+		if ((event.key === ' ' || event.key === 'Enter') && target?.closest?.('button, a')) return;
 
 		if (event.key === 'u' || event.key === 'U') {
 			event.preventDefault();
-			void session.undo();
+			void undo();
 			return;
 		}
 		if (!session.card) return;
@@ -136,6 +143,8 @@
 	}
 </script>
 
+<svelte:window onkeydown={onKeydown} />
+
 {#snippet undoGlyph()}
 	<svg
 		width="18"
@@ -156,7 +165,8 @@
 <!-- On mobile this is a fixed-height column: the card zone scrolls when it
      must, and the controls stay under the thumb. On desktop it is an
      ordinary block. -->
-<div class="study-screen">
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+<div class="study-screen" onclick={onClick}>
 {#if !session.finished && (session.counts || session.remaining > 0)}
 	<div class="session-head">
 		{#if deckId === null && session.deckName !== null}
@@ -190,17 +200,34 @@
 			<strong>You're offline</strong> and no cards are cached for this session yet. Studying
 			resumes as soon as the connection returns.
 		</p>
-		<button type="button" class="secondary" onclick={() => session.resume()}> Try now </button>
+		<button
+			type="button"
+			class="secondary"
+			disabled={session.loading}
+			onclick={() => session.resume()}
+		>
+			Try now
+		</button>
 	</div>
+{:else if session.failed}
+	<button type="button" class="secondary" disabled={session.loading} onclick={() => session.resume()}>
+		Try again
+	</button>
 {:else if session.loading && !session.card}
 	<p class="muted">Loading…</p>
 {:else if session.finished}
 	<div class="done">
-		<h1>{deckId === null ? 'Nothing due' : 'All done'}</h1>
+		<h1 class="page-title">
+			{deckId === null && !session.unverified ? 'Nothing due' : 'All done'}
+		</h1>
 		<p class="muted">
-			{deckId === null
-				? 'You are up to date across every deck.'
-				: 'Nothing else is due in this deck right now.'}
+			{#if session.unverified}
+				No more cards offline.
+			{:else if deckId === null}
+				You are up to date across every deck.
+			{:else}
+				Nothing else is due in this deck right now.
+			{/if}
 			{#if session.reviewed > 0}
 				You reviewed {session.reviewed}
 				{session.reviewed === 1 ? 'card' : 'cards'}.
@@ -212,13 +239,23 @@
 				{sync.pendingAnswers === 1 ? 'answer' : 'answers'} will sync when the connection returns.
 			</p>
 		{/if}
+		{#if session.exhausted}
+			<p class="muted small" role="status">No new cards left.</p>
+		{/if}
 		<div class="done-actions">
 			{#if session.deckId !== null}
-				<button type="button" class="primary" disabled={!sync.online || session.submitting} onclick={studyMore}>Study more</button>
+				<button
+					type="button"
+					class="primary"
+					disabled={!sync.online || session.submitting}
+					onclick={() => (modal = 'more')}
+				>
+					Study more
+				</button>
 			{/if}
-			<a class="primary button" href="/decks">Go to your decks</a>
+			<a class="secondary" href="/decks">Go to your decks</a>
 			{#if session.canUndo}
-				<button type="button" class="link" onclick={() => session.undo()}>
+				<button type="button" class="link" disabled={session.submitting} onclick={undo}>
 					Undo last answer
 				</button>
 			{/if}
@@ -226,21 +263,26 @@
 	</div>
 {:else if session.card}
 	<!-- Keyed on the card so the editor remounts with new content: Milkdown
-	     takes its value at creation time and does not track prop changes. -->
-	<div class="card-zone">
-		{#key session.card.card_id}
+	     takes its value at creation time and does not track prop changes. The
+	     zone is inside the key so each card starts scrolled to its top. -->
+	{#key session.card.card_id}
+		<div class="card-zone">
 			<article class="card-face">
 				<Editor value={session.card.question} readonly />
 			</article>
 
 			{#if session.revealed}
 				<hr />
-				<article class="card-face answer">
-					<Editor value={session.card.answer} readonly />
+				<article class="card-face answer" bind:this={answerEl}>
+					<Editor
+						value={session.card.answer}
+						readonly
+						onready={() => answerEl?.scrollIntoView?.({ block: 'nearest' })}
+					/>
 				</article>
 			{/if}
-		{/key}
-	</div>
+		</div>
+	{/key}
 
 	{#if session.revealed}
 		<div class="answers-row">
@@ -249,7 +291,7 @@
 					type="button"
 					class="undo-button"
 					disabled={session.submitting}
-					onclick={() => session.undo()}
+					onclick={undo}
 					title="Undo (U)"
 					aria-label="Undo"
 				>
@@ -282,7 +324,7 @@
 					type="button"
 					class="undo-button"
 					disabled={session.submitting}
-					onclick={() => session.undo()}
+					onclick={undo}
 					title="Undo (U)"
 					aria-label="Undo"
 				>
@@ -323,7 +365,7 @@
 				type="button"
 				class="link"
 				disabled={session.submitting}
-				onclick={() => (cardModal = 'flag')}
+				onclick={() => (modal = 'flag')}
 			>
 				Flag
 			</button>
@@ -332,7 +374,7 @@
 			type="button"
 			class="link"
 			disabled={session.submitting}
-			onclick={() => (cardModal = 'suspend')}
+			onclick={() => (modal = 'suspend')}
 		>
 			Suspend
 		</button>
@@ -349,7 +391,7 @@
 			type="button"
 			class="link"
 			disabled={session.submitting}
-			onclick={buryMore}
+			onclick={() => (modal = 'bury')}
 			title="Hide this card for a number of days"
 		>
 			Bury…
@@ -358,8 +400,33 @@
 {/if}
 </div>
 
-{#if cardModal !== null}
-	<FlagCardModal mode={cardModal} onconfirm={onCardAction} onclose={() => (cardModal = null)} />
+{#if modal === 'flag' || modal === 'suspend'}
+	<FlagCardModal
+		mode={modal}
+		offerOther={!session.card?.flagged}
+		onconfirm={onCardAction}
+		onclose={() => (modal = null)}
+	/>
+{:else if modal === 'bury'}
+	<CountModal
+		title="Bury card"
+		label="Days"
+		value={3}
+		max={365}
+		action="Bury"
+		onconfirm={onCount}
+		onclose={() => (modal = null)}
+	/>
+{:else if modal === 'more'}
+	<CountModal
+		title="Study more"
+		label="New cards"
+		value={10}
+		max={1000}
+		action="Study"
+		onconfirm={onCount}
+		onclose={() => (modal = null)}
+	/>
 {/if}
 
 <style>
@@ -395,22 +462,10 @@
 		margin: 0;
 	}
 
-	.pill {
-		font-size: 0.75rem;
-		padding: 0.125rem 0.5rem;
-		border-radius: 999px;
-		background: var(--bg-hover);
-		color: var(--text-2);
-	}
-
-	.pill.new {
-		color: var(--accent-tx);
-	}
-
 	.card-face {
 		background: var(--bg-alt);
 		border: 1px solid var(--border);
-		border-radius: 6px;
+		border-radius: var(--radius-card);
 		padding: 1.5rem;
 		font-size: 1.125rem;
 		/* A long unbroken token (a URL, a chemical name) wraps rather than
@@ -444,10 +499,8 @@
 		gap: 0.5rem;
 	}
 
-	/* Grade colours follow spaced-repetition convention (Anki's) so the four
-	   buttons can be told apart at a glance mid-session. Fixed hues rather
-	   than theme variables: the themes carry no hard/good/easy palette, and
-	   these read on every one of them, light or dark. */
+	/* Grade colours tell the four buttons apart at a glance mid-session; each
+	   theme picks shades that read on its own surfaces. */
 	.answer-button {
 		--grade: var(--text-2);
 		font: inherit;
@@ -458,26 +511,26 @@
 		padding: 0.625rem 0.5rem;
 		border: 1px solid var(--border-md);
 		border-bottom: 2px solid var(--grade);
-		border-radius: 4px;
+		border-radius: var(--radius-control);
 		background: var(--bg-alt);
 		color: var(--text);
 		cursor: pointer;
 	}
 
 	.answer-button.again {
-		--grade: #d9564a;
+		--grade: var(--grade-again);
 	}
 
 	.answer-button.hard {
-		--grade: #d0912b;
+		--grade: var(--grade-hard);
 	}
 
 	.answer-button.good {
-		--grade: #4a9d5b;
+		--grade: var(--grade-good);
 	}
 
 	.answer-button.easy {
-		--grade: #4a8fd9;
+		--grade: var(--grade-easy);
 	}
 
 	.answer-button:hover:not(:disabled) {
@@ -509,9 +562,10 @@
 		margin-top: 1.5rem;
 	}
 
-	.reveal {
+	.reveal-row .reveal {
 		flex: 1;
 		padding: 0.75rem;
+		font-size: 1rem;
 	}
 
 	.undo-button {
@@ -520,7 +574,7 @@
 		justify-content: center;
 		padding: 0.75rem 1rem;
 		border: 1px solid var(--border-md);
-		border-radius: 4px;
+		border-radius: var(--radius-control);
 		background: var(--bg-alt);
 		color: var(--text-2);
 		cursor: pointer;
@@ -537,32 +591,13 @@
 		cursor: default;
 	}
 
-	.primary,
-	.button {
-		font: inherit;
-		border: 1px solid var(--accent);
-		border-radius: 4px;
-		background: var(--accent);
-		color: #fff;
-		cursor: pointer;
-		text-decoration: none;
-		display: inline-block;
-		padding: 0.5rem 1rem;
-	}
-
-	.primary:hover,
-	.button:hover {
-		background: var(--accent-dk);
-	}
-
 	.done {
 		text-align: center;
 		padding: 3rem 0;
 	}
 
 	.done h1 {
-		font-family: var(--serif);
-		margin: 0 0 0.5rem;
+		margin-bottom: 0.5rem;
 	}
 
 	.done-actions {
@@ -572,48 +607,13 @@
 		gap: 0.75rem;
 	}
 
-	.link {
-		background: none;
-		border: none;
-		padding: 0;
-		font: inherit;
-		font-size: 0.8125rem;
-		cursor: pointer;
-		color: var(--text-3);
-		text-decoration: none;
-	}
-
-	.link:hover:not(:disabled) {
-		color: var(--accent-tx);
-	}
-
-	.link:disabled {
-		opacity: 0.5;
-		cursor: default;
-	}
-
-	.muted {
-		color: var(--text-3);
-	}
-
-	.small {
-		font-size: 0.8125rem;
-	}
-
-	.error {
-		color: var(--danger);
-		background: var(--danger-bg);
-		padding: 0.5rem 0.75rem;
-		border-radius: 4px;
-	}
-
 	.offline-note {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
 		gap: 1rem;
 		border: 1px solid var(--border-md);
-		border-radius: 6px;
+		border-radius: var(--radius-card);
 		background: var(--bg-alt);
 		padding: 1rem;
 		margin: 1.5rem 0;
@@ -622,22 +622,6 @@
 	.offline-note p {
 		margin: 0;
 		color: var(--text-2);
-	}
-
-	.secondary {
-		font: inherit;
-		font-size: 0.875rem;
-		padding: 0.4rem 0.9rem;
-		border: 1px solid var(--border-md);
-		border-radius: 4px;
-		background: var(--bg);
-		color: var(--text);
-		cursor: pointer;
-		flex-shrink: 0;
-	}
-
-	.secondary:hover {
-		background: var(--bg-hover);
 	}
 
 	@media (max-width: 640px) {
@@ -671,7 +655,7 @@
 			font-size: 1rem;
 		}
 
-		.reveal,
+		.reveal-row .reveal,
 		.undo-button {
 			padding: 0.875rem 1rem;
 			font-size: 1rem;

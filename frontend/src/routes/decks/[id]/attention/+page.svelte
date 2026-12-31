@@ -7,6 +7,7 @@
 	import FlagIcon from '$lib/components/FlagIcon.svelte';
 	import PauseIcon from '$lib/components/PauseIcon.svelte';
 	import SpadeIcon from '$lib/components/SpadeIcon.svelte';
+	import FlagCardModal from '$lib/components/FlagCardModal.svelte';
 	import CardPreviewModal from '$lib/components/CardPreviewModal.svelte';
 
 	/**
@@ -22,9 +23,12 @@
 	let loading = $state(true);
 	let error = $state<string | null>(null);
 	let previewNoteId = $state<number | null>(null);
+	// The card the suspend dialog is about, if it is open.
+	let suspending = $state<number | null>(null);
 
+	// The page stays up while it refreshes: an action on one row must not
+	// blank the list and lose the reader's place.
 	async function load() {
-		loading = true;
 		error = null;
 		try {
 			const [loadedDeck, attention] = await Promise.all([
@@ -46,6 +50,16 @@
 		return c.buried_until !== null && new Date(c.buried_until).getTime() > Date.now();
 	}
 
+	function onSuspend(choice: { reason: string }) {
+		const cardId = suspending;
+		suspending = null;
+		if (cardId === null) return;
+		void act(
+			() => api.suspendCard(cardId, true, choice.reason),
+			'could not suspend the card',
+		);
+	}
+
 	/** Run one card action against the server and refresh the list. */
 	async function act(fn: () => Promise<unknown>, failure: string) {
 		try {
@@ -63,10 +77,8 @@
 	<p class="muted">Loading…</p>
 {:else if deck}
 	<div class="head">
-		<h1>
-			Attention
-			<span class="muted deck-name">· {deck.name}</span>
-		</h1>
+		<h1 class="page-title">Attention</h1>
+		<span class="muted">{deck.name}</span>
 	</div>
 
 	{#if error}
@@ -126,8 +138,7 @@
 								<button
 									type="button"
 									class="link"
-									onclick={() =>
-										act(() => api.suspendCard(c.card_id, true), 'could not suspend the card')}
+									onclick={() => (suspending = c.card_id)}
 								>
 									Suspend
 								</button>
@@ -156,29 +167,23 @@
 	<CardPreviewModal noteId={previewNoteId} onclose={() => (previewNoteId = null)} />
 {/if}
 
+{#if suspending !== null}
+	<!-- A card here that is not suspended is here because it is flagged. -->
+	<FlagCardModal
+		mode="suspend"
+		offerOther={false}
+		onconfirm={onSuspend}
+		onclose={() => (suspending = null)}
+	/>
+{/if}
+
 <style>
-	.back {
-		font-size: 0.8125rem;
-		color: var(--text-3);
-		text-decoration: none;
-	}
-
 	.head {
-		margin: 0.75rem 0 1.5rem;
-	}
-
-	h1 {
-		font-family: var(--serif);
-		font-size: 1.75rem;
-		margin: 0;
 		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-	}
-
-	.deck-name {
-		font-size: 1.125rem;
-		font-weight: 400;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 0.25rem 0.625rem;
+		margin: 0.75rem 0 1.5rem;
 	}
 
 	.cards {
@@ -197,7 +202,7 @@
 		gap: 1rem;
 		padding: 0.75rem;
 		border: 1px solid var(--border);
-		border-radius: 4px;
+		border-radius: var(--radius-control);
 		background: var(--bg-alt);
 	}
 
@@ -223,7 +228,7 @@
 	}
 
 	.flag-reason {
-		border-left: 2px solid #d0912b;
+		border-left: 2px solid var(--flag);
 	}
 
 	.suspend-reason {
@@ -250,45 +255,7 @@
 		gap: 0.625rem;
 	}
 
-	.link {
-		background: none;
-		border: none;
-		padding: 0;
-		font: inherit;
-		font-size: 0.8125rem;
-		cursor: pointer;
-		color: var(--text-3);
-	}
-
-	.link:hover {
-		color: var(--accent-tx);
-	}
-
-	.muted {
-		color: var(--text-3);
-	}
-
-	.small {
-		font-size: 0.8125rem;
-	}
-
-	.error {
-		color: var(--danger);
-		background: var(--danger-bg);
-		padding: 0.5rem 0.75rem;
-		border-radius: 4px;
-	}
-
 	@media (max-width: 640px) {
-		.back {
-			display: inline-block;
-			padding: 0.5rem 0.75rem 0.5rem 0;
-		}
-
-		h1 {
-			flex-wrap: wrap;
-		}
-
 		/* Card rows stack: question and reasons on top, meta and actions in a
 		   row below with finger-sized links. */
 		.card {
@@ -314,6 +281,8 @@
 			flex-wrap: wrap;
 			justify-content: space-between;
 			gap: 0.25rem;
+			/* Pull the links' side padding out, so their text meets the edges. */
+			margin-inline: -0.375rem;
 		}
 
 		.actions .link {

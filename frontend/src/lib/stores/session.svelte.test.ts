@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { createSession } from './session.svelte';
 import { ApiError, type StudyCard, type StudyQueue, type AnswerResult } from '$lib/api';
 
@@ -12,6 +12,8 @@ function card(overrides: Partial<StudyCard> = {}): StudyCard {
 		question: 'ciao',
 		answer: 'hello',
 		state: 'new',
+		reps: 0,
+		due: '0001-01-01T00:00:00Z',
 		flagged: false,
 		counts: { new: 2, learning: 0, due: 0, total: 2 },
 		previews: {
@@ -41,14 +43,26 @@ function answerResult(overrides: Partial<AnswerResult> = {}): AnswerResult {
 		interval_label: '1d',
 		due: '',
 		state: 'review',
+		reps: 1,
 		counts: { new: 1, learning: 0, due: 0, total: 1 },
 		...overrides,
 	};
 }
 
+type FetchQueue = (deckId: number | null) => Promise<StudyQueue | null>;
+
+/**
+ * Serve these cards once and an empty queue after that, as the server does:
+ * a card that has been answered is no longer due.
+ */
+function serves(fetchQueue: Mock<FetchQueue>, first: StudyQueue) {
+	fetchQueue.mockReset().mockResolvedValueOnce(first).mockResolvedValue(studyQueue([]));
+	return fetchQueue;
+}
+
 function testDeps() {
 	return {
-		fetchQueue: vi.fn().mockResolvedValue(studyQueue([card()])),
+		fetchQueue: serves(vi.fn<FetchQueue>(), studyQueue([card()])),
 		answerCard: vi.fn().mockResolvedValue(answerResult()),
 		undoAnswer: vi.fn().mockResolvedValue(card()),
 		suspendCard: vi.fn().mockResolvedValue({ card_id: 1, suspended: true }),
@@ -60,6 +74,7 @@ function testDeps() {
 		queueBury: vi.fn(),
 		removeQueuedAnswer: vi.fn().mockReturnValue(true),
 		flushOutbox: vi.fn().mockResolvedValue(undefined),
+		connection: vi.fn(),
 	};
 }
 
@@ -74,7 +89,7 @@ describe('study session', () => {
 	});
 
 	it('fetches the whole queue and serves the first card, hidden', async () => {
-		deps.fetchQueue.mockResolvedValue(studyQueue([card(), card({ card_id: 2 })]));
+		serves(deps.fetchQueue, studyQueue([card(), card({ card_id: 2 })]));
 		const s = createSession(1, deps);
 		await s.start();
 
@@ -106,8 +121,7 @@ describe('study session', () => {
 	});
 
 	it('submits the rating and advances to the next card, hidden again', async () => {
-		deps.fetchQueue.mockResolvedValue(
-			studyQueue([card(), card({ card_id: 2, question: 'grazie' })]),
+		serves(deps.fetchQueue, studyQueue([card(), card({ card_id: 2, question: 'grazie' })]),
 		);
 		const s = createSession(1, deps);
 		await s.start();
@@ -115,7 +129,7 @@ describe('study session', () => {
 
 		await s.answer(3);
 
-		expect(deps.answerCard).toHaveBeenCalledWith(1, 3);
+		expect(deps.answerCard).toHaveBeenCalledWith(1, 3, 0);
 		expect(s.card?.question).toBe('grazie');
 		expect(s.revealed).toBe(false);
 		// The queue was fetched once; advancing needs no network.
@@ -134,7 +148,7 @@ describe('study session', () => {
 	});
 
 	it('starts finished when the deck has nothing due', async () => {
-		deps.fetchQueue.mockResolvedValue(studyQueue([]));
+		deps.fetchQueue.mockReset().mockResolvedValue(studyQueue([]));
 		const s = createSession(1, deps);
 		await s.start();
 
@@ -144,7 +158,7 @@ describe('study session', () => {
 	it('puts a short-interval answer back into the queue', async () => {
 		// "Again" comes back in a minute; the learning loop must survive the
 		// move to a locally-held queue.
-		deps.fetchQueue.mockResolvedValue(studyQueue([card(), card({ card_id: 2 })]));
+		serves(deps.fetchQueue, studyQueue([card(), card({ card_id: 2 })]));
 		deps.answerCard.mockResolvedValue(answerResult({ interval_seconds: 60 }));
 		const s = createSession(1, deps);
 		await s.start();
@@ -214,10 +228,10 @@ describe('study session', () => {
 		await s.start();
 		s.reveal();
 
-		deps.answerCard.mockRejectedValue(new ApiError(409, 'already answered'));
+		deps.answerCard.mockRejectedValue(new ApiError(500, 'request failed'));
 		await s.answer(3);
 
-		expect(s.error).toContain('already answered');
+		expect(s.error).toContain('request failed');
 		expect(s.card?.card_id).toBe(1);
 		expect(s.revealed).toBe(true);
 		expect(deps.queueAnswer).not.toHaveBeenCalled();
@@ -232,7 +246,7 @@ describe('study session', () => {
 	});
 
 	it('finishes cleanly when nothing is due anywhere', async () => {
-		deps.fetchQueue.mockResolvedValue(null);
+		deps.fetchQueue.mockReset().mockResolvedValue(null);
 		const s = createSession(null, deps);
 		await s.start();
 
@@ -249,7 +263,7 @@ describe('study session', () => {
 	});
 
 	it('brings a synced answer back through the server, revealed', async () => {
-		deps.fetchQueue.mockResolvedValue(studyQueue([card(), card({ card_id: 2 })]));
+		serves(deps.fetchQueue, studyQueue([card(), card({ card_id: 2 })]));
 		const s = createSession(1, deps);
 		await s.start();
 		s.reveal();
@@ -308,8 +322,7 @@ describe('study session while offline', () => {
 	});
 
 	it('keeps studying: a refused answer parks in the outbox and the next card comes up', async () => {
-		deps.fetchQueue.mockResolvedValue(
-			studyQueue([card(), card({ card_id: 2, question: 'grazie' })]),
+		serves(deps.fetchQueue, studyQueue([card(), card({ card_id: 2, question: 'grazie' })]),
 		);
 		const s = createSession(1, deps);
 		await s.start();
@@ -318,7 +331,7 @@ describe('study session while offline', () => {
 		deps.answerCard.mockRejectedValue(networkDown);
 		await s.answer(4);
 
-		expect(deps.queueAnswer).toHaveBeenCalledWith(1, 4);
+		expect(deps.queueAnswer).toHaveBeenCalledWith(1, 4, 0);
 		expect(s.error).toBeNull();
 		expect(s.card?.card_id).toBe(2);
 		expect(s.reviewed).toBe(1);
@@ -340,7 +353,7 @@ describe('study session while offline', () => {
 	});
 
 	it('withdraws an unsynced answer from the outbox on undo, no server needed', async () => {
-		deps.fetchQueue.mockResolvedValue(studyQueue([card(), card({ card_id: 2 })]));
+		serves(deps.fetchQueue, studyQueue([card(), card({ card_id: 2 })]));
 		const s = createSession(1, deps);
 		await s.start();
 		s.reveal();
@@ -377,7 +390,7 @@ describe('study session while offline', () => {
 		await first.start(); // persists the queue
 
 		const offlineDeps = testDeps();
-		offlineDeps.fetchQueue.mockRejectedValue(networkDown);
+		offlineDeps.fetchQueue.mockReset().mockRejectedValue(networkDown);
 		const second = createSession(1, offlineDeps);
 		await second.start();
 
@@ -386,7 +399,7 @@ describe('study session while offline', () => {
 	});
 
 	it('stalls only when offline with nothing cached', async () => {
-		deps.fetchQueue.mockRejectedValue(networkDown);
+		deps.fetchQueue.mockReset().mockRejectedValue(networkDown);
 		const s = createSession(1, deps);
 		await s.start();
 
@@ -400,7 +413,7 @@ describe('study session while offline', () => {
 		deps.flushOutbox.mockImplementation(async () => {
 			order.push('flush');
 		});
-		deps.fetchQueue.mockImplementation(async () => {
+		deps.fetchQueue.mockReset().mockImplementation(async () => {
 			order.push('fetch');
 			return studyQueue([card({ card_id: 2 })]);
 		});
@@ -422,7 +435,7 @@ describe('card actions during study', () => {
 	});
 
 	it('flagging alone marks the card and keeps it in the session', async () => {
-		deps.fetchQueue.mockResolvedValue(studyQueue([card(), card({ card_id: 2 })]));
+		serves(deps.fetchQueue, studyQueue([card(), card({ card_id: 2 })]));
 		const s = createSession(1, deps);
 		await s.start();
 
@@ -435,7 +448,7 @@ describe('card actions during study', () => {
 	});
 
 	it('flag with suspend removes the card without grading it', async () => {
-		deps.fetchQueue.mockResolvedValue(studyQueue([card(), card({ card_id: 2 })]));
+		serves(deps.fetchQueue, studyQueue([card(), card({ card_id: 2 })]));
 		const s = createSession(1, deps);
 		await s.start();
 		s.reveal();
@@ -449,7 +462,7 @@ describe('card actions during study', () => {
 	});
 
 	it('a suspend reason stays on the suspension and never flags by itself', async () => {
-		deps.fetchQueue.mockResolvedValue(studyQueue([card(), card({ card_id: 2 })]));
+		serves(deps.fetchQueue, studyQueue([card(), card({ card_id: 2 })]));
 		const s = createSession(1, deps);
 		await s.start();
 
@@ -469,7 +482,7 @@ describe('card actions during study', () => {
 	});
 
 	it('bury removes the card, including its requeued learning copy', async () => {
-		deps.fetchQueue.mockResolvedValue(studyQueue([card(), card({ card_id: 2 })]));
+		serves(deps.fetchQueue, studyQueue([card(), card({ card_id: 2 })]));
 		deps.answerCard.mockResolvedValue(answerResult({ interval_seconds: 60 }));
 		const s = createSession(1, deps);
 		await s.start();
@@ -496,7 +509,7 @@ describe('card actions during study', () => {
 	it('parks the actions in the outbox when the network is away', async () => {
 		deps.flagCard.mockRejectedValue(networkDown);
 		deps.suspendCard.mockRejectedValue(networkDown);
-		deps.fetchQueue.mockResolvedValue(studyQueue([card(), card({ card_id: 2 })]));
+		serves(deps.fetchQueue, studyQueue([card(), card({ card_id: 2 })]));
 		const s = createSession(1, deps);
 		await s.start();
 
@@ -527,7 +540,7 @@ describe('card actions during study', () => {
 describe('Study more', () => {
  it('flushes parked answers before expanding the finished deck queue', async () => {
   const deps = { ...testDeps(), studyMore: vi.fn().mockResolvedValue(studyQueue([card({card_id: 2})])) };
-  deps.fetchQueue.mockResolvedValue(studyQueue([]));
+  deps.fetchQueue.mockReset().mockResolvedValue(studyQueue([]));
   const session = createSession(1, deps);
   await session.start();
   expect(session.finished).toBe(true);
@@ -539,7 +552,7 @@ describe('Study more', () => {
  });
  it('retains the finished state and reports a failed expansion', async () => {
   const deps = { ...testDeps(), studyMore: vi.fn().mockRejectedValue(new ApiError(0, 'offline')) };
-  deps.fetchQueue.mockResolvedValue(studyQueue([]));
+  deps.fetchQueue.mockReset().mockResolvedValue(studyQueue([]));
   const session = createSession(1, deps);
   await session.start();
   await session.studyMore(5);
@@ -564,4 +577,238 @@ describe('same-day retries', () => {
    expect(session.card?.card_id).toBe(1);
   } finally { vi.useRealTimers(); }
  });
+});
+
+describe('a queue that runs out', () => {
+	let deps: ReturnType<typeof testDeps>;
+	beforeEach(() => {
+		localStorage.clear();
+		deps = testDeps();
+	});
+
+	it('moves on to the next deck with something due', async () => {
+		// The landing screen promises "every deck"; the server hands out one
+		// deck's queue at a time.
+		const biology = card({ card_id: 9, deck_id: 2, deck_name: 'Biology' });
+		deps.fetchQueue
+			.mockReset()
+			.mockResolvedValueOnce(studyQueue([card()]))
+			.mockResolvedValueOnce(
+				studyQueue([biology], {
+					deck_id: 2,
+					deck_name: 'Biology',
+					counts: { new: 7, learning: 0, due: 0, total: 7 },
+				}),
+			)
+			.mockResolvedValue(null);
+		const s = createSession(null, deps);
+		await s.start();
+		s.reveal();
+		await s.answer(4);
+
+		expect(s.finished).toBe(false);
+		expect(s.card?.card_id).toBe(9);
+		expect(s.deckName).toBe('Biology');
+		expect(s.counts?.new).toBe(7);
+
+		// Undoing across the boundary puts the first deck's name and counts back.
+		deps.undoAnswer.mockResolvedValue(card());
+		await s.undo();
+		expect(s.deckName).toBe('Italian');
+		expect(s.deckId).toBe(1);
+		expect(s.counts?.new).toBe(2);
+	});
+
+	it('does not claim to know the rest when it ran out offline', async () => {
+		const s = createSession(null, deps);
+		await s.start();
+		s.reveal();
+		deps.answerCard.mockRejectedValue(networkDown);
+		await s.answer(4);
+
+		expect(s.finished).toBe(true);
+		expect(s.unverified).toBe(true);
+
+		await s.resume();
+		expect(s.unverified).toBe(false);
+	});
+
+	it('is not finished when the queue could not be loaded at all', async () => {
+		deps.fetchQueue.mockReset().mockRejectedValue(new ApiError(500, 'request failed'));
+		const s = createSession(1, deps);
+		await s.start();
+		expect(s.finished).toBe(false);
+		expect(s.failed).toBe(true);
+	});
+
+	it('says so when Study more has nothing to add', async () => {
+		const withMore = { ...deps, studyMore: vi.fn().mockResolvedValue(studyQueue([])) };
+		withMore.fetchQueue.mockReset().mockResolvedValue(studyQueue([]));
+		const s = createSession(1, withMore);
+		await s.start();
+		await s.studyMore(5);
+		expect(s.exhausted).toBe(true);
+	});
+});
+
+describe('the learning loop', () => {
+	let deps: ReturnType<typeof testDeps>;
+	beforeEach(() => {
+		localStorage.clear();
+		deps = testDeps();
+	});
+
+	it('grades and labels a returning card by its new state', async () => {
+		deps.answerCard.mockResolvedValueOnce(
+			answerResult({
+				interval_seconds: 60,
+				state: 'learning',
+				reps: 1,
+				previews: { again: { interval_seconds: 300, label: '5m', due: '' } },
+			}),
+		);
+		const s = createSession(1, deps);
+		await s.start();
+		s.reveal();
+		await s.answer(1);
+
+		expect(s.card?.stale_previews).toBe(false);
+		expect(s.card?.previews.again.label).toBe('5m');
+		s.reveal();
+		await s.answer(4);
+		expect(deps.answerCard).toHaveBeenLastCalledWith(1, 4, 1);
+	});
+
+	it('lets a card graduate offline', async () => {
+		// Good on a new card is a ten-minute step; good on a learning card is
+		// days. Reusing the first card's previews looped it for ever.
+		const minutes = card();
+		minutes.previews.good = { interval_seconds: 600, label: '10m', due: '' };
+		serves(deps.fetchQueue, studyQueue([minutes]));
+		deps.answerCard.mockRejectedValue(networkDown);
+		const s = createSession(1, deps);
+		await s.start();
+		s.reveal();
+		await s.answer(3);
+		expect(s.remaining).toBe(1);
+		s.reveal();
+		await s.answer(3);
+		expect(s.remaining).toBe(0);
+		expect(deps.queueAnswer.mock.calls).toEqual([
+			[1, 3, 0],
+			[1, 3, 1],
+		]);
+	});
+
+	it('keeps a lapsed review in the loop when it is Hard offline', async () => {
+		const review = card({ state: 'review', reps: 4 });
+		review.previews.hard = { interval_seconds: 19 * 86400, label: '19d', due: '' };
+		serves(deps.fetchQueue, studyQueue([review]));
+		deps.answerCard.mockRejectedValue(networkDown);
+		const s = createSession(1, deps);
+		await s.start();
+		s.reveal();
+		await s.answer(1);
+		s.reveal();
+		await s.answer(2);
+		expect(s.remaining).toBe(1);
+	});
+
+	it('slots new retries among cards the server says are still waiting', async () => {
+		deps.answerCard.mockResolvedValue(answerResult({ interval_seconds: 60, state: 'learning' }));
+		vi.useFakeTimers({ now: new Date(2026, 9, 6, 9) });
+		try {
+			const at = new Date(Date.now() + 8 * 60_000).toISOString();
+			serves(
+				deps.fetchQueue,
+				studyQueue([card(), card({ card_id: 2, state: 'learning', reps: 1, due: at })]),
+			);
+			const s = createSession(1, deps);
+			await s.start();
+			s.reveal();
+			await s.answer(1);
+			// Back in a minute beats back in eight.
+			expect(s.card?.card_id).toBe(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
+describe('cards that changed elsewhere', () => {
+	let deps: ReturnType<typeof testDeps>;
+	beforeEach(() => {
+		localStorage.clear();
+		deps = testDeps();
+		serves(deps.fetchQueue, studyQueue([card(), card({ card_id: 2 })]));
+	});
+
+	it.each([404, 409])('skips a card the server answers %i for', async (status) => {
+		// Retrying can never work; keeping the card would wedge the session.
+		const s = createSession(1, deps);
+		await s.start();
+		s.reveal();
+		deps.answerCard.mockRejectedValue(new ApiError(status, 'no'));
+		await s.answer(3);
+
+		expect(s.card?.card_id).toBe(2);
+		expect(s.revealed).toBe(false);
+		expect(s.reviewed).toBe(0);
+		expect(s.canUndo).toBe(false);
+		expect(s.error).toMatch(/^Skipped/);
+	});
+
+	it('undoes its own answer, whatever other devices have done', async () => {
+		const s = createSession(1, deps);
+		await s.start();
+		s.reveal();
+		await s.answer(4);
+		await s.undo();
+		expect(deps.undoAnswer).toHaveBeenCalledWith(1);
+	});
+
+	it('waits for an answer that is mid-sync before undoing it', async () => {
+		const s = createSession(1, deps);
+		await s.start();
+		s.reveal();
+		deps.answerCard.mockRejectedValue(networkDown);
+		await s.answer(4);
+		deps.removeQueuedAnswer.mockReturnValue(false);
+		deps.flushOutbox.mockClear();
+		await s.undo();
+		expect(deps.flushOutbox.mock.invocationCallOrder[0]).toBeLessThan(
+			deps.undoAnswer.mock.invocationCallOrder[0],
+		);
+	});
+});
+
+describe('counts', () => {
+	it('drop with a card that is set aside', async () => {
+		localStorage.clear();
+		const deps = testDeps();
+		serves(
+			deps.fetchQueue,
+			studyQueue([card({ state: 'review' }), card({ card_id: 2 }), card({ card_id: 3 })], {
+				counts: { new: 2, learning: 0, due: 1, total: 3 },
+			}),
+		);
+		const s = createSession(1, deps);
+		await s.start();
+		await s.suspend();
+		expect(s.counts).toEqual({ new: 2, learning: 0, due: 0, total: 2 });
+		await s.bury(1);
+		expect(s.counts).toEqual({ new: 1, learning: 0, due: 0, total: 1 });
+	});
+});
+
+describe('losing the server', () => {
+	it('reports it, so the screen waits for the connection instead of hammering', async () => {
+		localStorage.clear();
+		const deps = testDeps();
+		deps.fetchQueue.mockReset().mockRejectedValue(networkDown);
+		const s = createSession(1, deps);
+		await s.start();
+		expect(deps.connection).toHaveBeenCalledWith(false);
+		expect(s.stalled).toBe(true);
+	});
 });

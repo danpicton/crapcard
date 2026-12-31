@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { Occlusion, OcclusionRect } from '$lib/cloze';
+	import Modal from '$lib/components/Modal.svelte';
 	import { nextMaskId, rectFromDrag } from '$lib/maskEditing';
 
 	/**
@@ -30,17 +31,12 @@
 	// svelte-ignore state_referenced_locally
 	let highestId = nextMaskId(rects) - 1;
 
-	let modalEl = $state<HTMLElement | null>(null);
 	let imgEl = $state<HTMLImageElement | null>(null);
 
 	// The rectangle being dragged out right now, in pixels relative to the image.
 	let drag = $state<{ start: { x: number; y: number }; now: { x: number; y: number } } | null>(
 		null,
 	);
-
-	$effect(() => {
-		modalEl?.focus();
-	});
 
 	function pointOf(event: PointerEvent): { x: number; y: number } | null {
 		if (!imgEl) return null;
@@ -95,118 +91,59 @@
 		return `left:${r.x * 100}%;top:${r.y * 100}%;width:${r.w * 100}%;height:${r.h * 100}%`;
 	}
 
-	function onKeydown(event: KeyboardEvent) {
-		if (event.key === 'Escape') onclose();
-	}
-
 	function save() {
 		onsave({ mode, rects });
 	}
 </script>
 
-<svelte:window onkeydown={onKeydown} />
-
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="backdrop" onclick={onclose}>
-	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+<Modal title="Mask the image" width="42rem" {onclose}>
+	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div
-		class="modal"
-		role="dialog"
-		tabindex="-1"
-		aria-modal="true"
-		aria-label="Mask areas of this image"
-		bind:this={modalEl}
-		onclick={(e) => e.stopPropagation()}
+		class="canvas"
+		onpointerdown={startDrag}
+		onpointermove={moveDrag}
+		onpointerup={endDrag}
+		onpointercancel={() => (drag = null)}
 	>
-		<header>
-			<h2>Mask the image</h2>
-			<button type="button" class="link" onclick={onclose} aria-label="Close without saving">
-				✕
-			</button>
-		</header>
-
-		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div
-			class="canvas"
-			onpointerdown={startDrag}
-			onpointermove={moveDrag}
-			onpointerup={endDrag}
-			onpointercancel={() => (drag = null)}
-		>
-			<img bind:this={imgEl} {src} alt="Being masked" draggable="false" />
-			{#each rects as rect (rect.id)}
-				<span class="mask" style={rectStyle(rect)}>
-					<button
-						type="button"
-						class="mask-delete"
-						aria-label="Delete this mask"
-						onpointerdown={(e) => e.stopPropagation()}
-						onclick={() => remove(rect.id)}
-					>
-						✕
-					</button>
-				</span>
-			{/each}
-			{#if dragStyle}
-				<span class="mask drawing" style={dragStyle}></span>
-			{/if}
-		</div>
-
-		<fieldset class="mode" aria-label="Occlusion mode">
-			<label title="Covers only the tested mask">
-				<input type="radio" name="occlusion-mode" value="hide-one" bind:group={mode} />
-				<span>Hide one</span>
-			</label>
-			<label title="Covers every mask">
-				<input type="radio" name="occlusion-mode" value="hide-all" bind:group={mode} />
-				<span>Hide all</span>
-			</label>
-		</fieldset>
-
-		<div class="actions">
-			<button type="button" class="primary" onclick={save}>
-				{rects.length === 0 ? 'Remove all masks' : `Save ${rects.length} ${rects.length === 1 ? 'mask' : 'masks'}`}
-			</button>
-			<button type="button" class="link" onclick={onclose}>Cancel</button>
-		</div>
+		<img bind:this={imgEl} {src} alt="Being masked" draggable="false" />
+		{#each rects as rect (rect.id)}
+			<span class="mask" style={rectStyle(rect)}>
+				<button
+					type="button"
+					class="mask-delete"
+					aria-label="Delete this mask"
+					onpointerdown={(e) => e.stopPropagation()}
+					onclick={() => remove(rect.id)}
+				>
+					✕
+				</button>
+			</span>
+		{/each}
+		{#if dragStyle}
+			<span class="mask drawing" style={dragStyle}></span>
+		{/if}
 	</div>
-</div>
+
+	<fieldset class="mode" aria-label="Occlusion mode">
+		<label title="Covers only the tested mask">
+			<input type="radio" name="occlusion-mode" value="hide-one" bind:group={mode} />
+			<span>Hide one</span>
+		</label>
+		<label title="Covers every mask">
+			<input type="radio" name="occlusion-mode" value="hide-all" bind:group={mode} />
+			<span>Hide all</span>
+		</label>
+	</fieldset>
+
+	<div class="actions">
+		<button type="button" class="primary" onclick={save}>
+			{rects.length === 0 ? 'Remove all masks' : `Save ${rects.length} ${rects.length === 1 ? 'mask' : 'masks'}`}
+		</button>
+		<button type="button" class="link" onclick={onclose}>Cancel</button>
+	</div>
+</Modal>
 
 <style>
-	.backdrop {
-		position: fixed;
-		inset: 0;
-		background: rgba(0, 0, 0, 0.45);
-		display: flex;
-		align-items: flex-start;
-		justify-content: center;
-		padding: 3rem 1rem;
-		z-index: 50;
-		overflow-y: auto;
-	}
-
-	.modal {
-		background: var(--bg);
-		border: 1px solid var(--border-md);
-		border-radius: 6px;
-		width: 100%;
-		max-width: 42rem;
-		padding: 1.25rem;
-	}
-
-	header {
-		display: flex;
-		align-items: baseline;
-		justify-content: space-between;
-		margin-bottom: 0.25rem;
-	}
-
-	h2 {
-		font-family: var(--serif);
-		font-size: 1.25rem;
-		margin: 0;
-	}
-
 	.canvas {
 		position: relative;
 		display: inline-block;
@@ -260,7 +197,7 @@
 
 	.mode {
 		border: none;
-		margin: 1rem 0 0;
+		margin: 1rem 0;
 		padding: 0;
 		display: flex;
 		gap: 1.25rem;
@@ -274,70 +211,12 @@
 		cursor: pointer;
 	}
 
-	.actions {
-		display: flex;
-		align-items: center;
-		gap: 0.75rem;
-		margin-top: 1.25rem;
-	}
-
-	.primary {
-		font: inherit;
-		font-size: 0.875rem;
-		padding: 0.4rem 0.9rem;
-		border: 1px solid var(--accent);
-		border-radius: 4px;
-		background: var(--accent);
-		color: #fff;
-		cursor: pointer;
-	}
-
-	.primary:hover {
-		background: var(--accent-dk);
-	}
-
-	.link {
-		background: none;
-		border: none;
-		padding: 0;
-		font: inherit;
-		font-size: 0.8125rem;
-		cursor: pointer;
-		color: var(--text-3);
-	}
-
-	.link:hover {
-		color: var(--accent-tx);
-	}
-
 	@media (max-width: 640px) {
-		.backdrop {
-			padding: 1rem 0.75rem;
-		}
-
-		.modal {
-			padding: 1rem;
-		}
-
-		header .link {
-			padding: 0.5rem 0.625rem;
-			margin: -0.5rem -0.625rem;
-		}
-
 		/* Deleting a mask happens by finger here, not a mouse pointer. */
 		.mask-delete {
 			width: 26px;
 			height: 26px;
 			font-size: 12px;
 		}
-
-		.primary {
-			padding: 0.55rem 1.1rem;
-		}
-
-		.actions .link {
-			padding: 0.5rem;
-		}
 	}
-
 </style>

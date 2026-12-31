@@ -191,19 +191,23 @@ func NewCard() CardState {
 }
 
 // scheduler is the go-fsrs-backed implementation of Scheduler.
+//
+// The library writes a fuzz seed into its own parameters on every call, so an
+// FSRS value cannot be shared between requests: each call builds its own from
+// the params, which are never written after construction.
 type scheduler struct {
-	fsrs *fsrs.FSRS
+	params fsrs.Parameters
 }
 
 // NewScheduler builds a Scheduler from the given parameters.
 func NewScheduler(p Params) Scheduler {
-	return &scheduler{fsrs: fsrs.NewFSRS(p.toLibrary())}
+	return &scheduler{params: p.toLibrary()}
 }
 
 // Review applies an answer and returns the card's new state plus its log
 // entry.
 func (s *scheduler) Review(c CardState, now time.Time, rating Rating) Result {
-	info := s.fsrs.Next(toLibrary(c), now, fsrs.Rating(rating))
+	info := fsrs.NewFSRS(s.params).Next(toLibrary(c), now, fsrs.Rating(rating))
 	return Result{
 		Card: fromLibrary(info.Card),
 		Log:  logFromLibrary(info.ReviewLog),
@@ -214,7 +218,7 @@ func (s *scheduler) Review(c CardState, now time.Time, rating Rating) Result {
 // labelling the answer buttons. The card passed in is not modified.
 func (s *scheduler) Preview(c CardState, now time.Time) map[Rating]Result {
 	out := make(map[Rating]Result, 4)
-	for rating, info := range s.fsrs.Repeat(toLibrary(c), now) {
+	for rating, info := range fsrs.NewFSRS(s.params).Repeat(toLibrary(c), now) {
 		out[Rating(rating)] = Result{
 			Card: fromLibrary(info.Card),
 			Log:  logFromLibrary(info.ReviewLog),
@@ -225,7 +229,7 @@ func (s *scheduler) Preview(c CardState, now time.Time) map[Rating]Result {
 
 // Retrievability estimates the probability of recalling the card now.
 func (s *scheduler) Retrievability(c CardState, now time.Time) float64 {
-	return s.fsrs.GetRetrievability(toLibrary(c), now)
+	return fsrs.NewFSRS(s.params).GetRetrievability(toLibrary(c), now)
 }
 
 func toLibrary(c CardState) fsrs.Card {

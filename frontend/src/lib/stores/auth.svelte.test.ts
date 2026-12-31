@@ -88,4 +88,27 @@ describe('auth store', () => {
 		// would be worse than a lost request.
 		expect(auth.user).toBeNull();
 	});
+
+	it('stays signed in when the app is opened with no network', async () => {
+		vi.mocked(fetch).mockResolvedValueOnce(
+			jsonResponse({ id: 1, username: 'dan', is_admin: true, created_at: '' }),
+		);
+		await auth.refresh();
+
+		vi.mocked(fetch).mockRejectedValue(new TypeError('offline'));
+		await auth.refresh();
+		expect(auth.user?.username).toBe('dan');
+	});
+
+	it('does not remember a user who signed out', async () => {
+		vi.mocked(fetch).mockResolvedValueOnce(
+			jsonResponse({ id: 1, username: 'dan', is_admin: true, created_at: '' }),
+		);
+		await auth.refresh();
+		vi.mocked(fetch).mockRejectedValue(new TypeError('offline'));
+		await auth.logout();
+
+		await auth.refresh();
+		expect(auth.user).toBeNull();
+	});
 });

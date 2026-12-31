@@ -25,6 +25,14 @@ export class ApiError extends Error {
 	}
 }
 
+/**
+ * The failure shape that means "no server there", not "the server said no": a
+ * fetch that never landed, or a proxy answering for a backend that is down.
+ */
+export function isNetworkFailure(err: unknown): boolean {
+	return err instanceof ApiError && [0, 502, 503, 504].includes(err.status);
+}
+
 export interface Deck {
 	daily_new_limit?: number;
 	id: number;
@@ -93,6 +101,10 @@ export interface StudyCard {
 	question: string;
 	answer: string;
 	state: string;
+	/** How often the card has been answered; echoed back with the next answer. */
+	reps: number;
+	/** Ahead of now only for a card waiting out a learning step. */
+	due: string;
 	/** The flag rides along for the icon; the reason deliberately does not —
 	 * it is only shown in the flagged-cards view. */
 	flagged: boolean;
@@ -130,6 +142,9 @@ export interface AnswerResult {
 	interval_label: string;
 	due: string;
 	state: string;
+	/** The card's new rep count and previews, for when it comes straight back. */
+	reps?: number;
+	previews?: Record<string, AnswerPreview>;
 	counts: QueueCounts;
 }
 
@@ -318,13 +333,18 @@ export const api = {
 		deckId === null
 			? request<StudyQueue | null>(`/api/study/queue?${tzQuery()}`)
 			: request<StudyQueue | null>(`/api/decks/${deckId}/study/queue?${tzQuery()}`),
-	answerCard: (cardId: number, rating: RatingValue | number) =>
-		postJSON<AnswerResult>(`/api/cards/${cardId}/answer?${tzQuery()}`, { rating }),
 	/**
-	 * Reverts the most recent answer and returns the card, ready to be graded
-	 * again. Null when there is nothing to undo (the server answers 204).
+	 * `reps` is the rep count the user was looking at: the server refuses an
+	 * answer (409) to a card that has been answered since.
 	 */
-	undoAnswer: () => postJSON<StudyCard | null>(`/api/study/undo?${tzQuery()}`, {}),
+	answerCard: (cardId: number, rating: RatingValue | number, reps?: number) =>
+		postJSON<AnswerResult>(`/api/cards/${cardId}/answer?${tzQuery()}`, { rating, reps }),
+	/**
+	 * Reverts the card's most recent answer and returns the card, ready to be
+	 * graded again. Null when there is nothing to undo (the server answers 204).
+	 */
+	undoAnswer: (cardId?: number) =>
+		postJSON<StudyCard | null>(`/api/study/undo?${tzQuery()}`, { card_id: cardId }),
 
 	// ── Card management ─────────────────────────────────────────────────────
 	/** The reason is only kept while the card stays suspended. */
