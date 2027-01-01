@@ -6,7 +6,7 @@ import path from 'path';
 // the suite does not depend on a `svelte-kit sync` having been run. SvelteKit's
 // $app modules are stubbed instead.
 export default defineConfig({
-	plugins: [svelte({ hot: false })],
+	plugins: [svelte()],
 	resolve: {
 		conditions: ['browser'],
 		alias: {

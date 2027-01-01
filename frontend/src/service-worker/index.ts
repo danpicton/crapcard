@@ -1,17 +1,12 @@
-/// <reference types="@sveltejs/kit" />
-/// <reference no-default-lib="true"/>
-/// <reference lib="esnext" />
-/// <reference lib="webworker" />
-
 /**
  * The offline shell. Build assets and static files are cached on install, so
  * the app opens and navigates with no network; API calls are never cached —
  * data freshness and the offline outbox are the app's job, not the worker's.
  */
 
-const sw = self as unknown as ServiceWorkerGlobalScope;
-
-import { build, files, version } from '$service-worker';
+import { version } from '$app/env';
+import { assets, immutable } from '$app/manifest';
+import { self as sw } from '$app/service-worker';
 
 const CACHE = `crapcard-${version}`;
 
@@ -22,7 +17,8 @@ const IMAGE_CACHE = 'crapcard-images';
 
 // Everything Vite emitted, everything in static/, and the SPA shell itself
 // (the fallback page the Go server hands out for every client-side route).
-const ASSETS = [...build, ...files, '/'];
+// Manifest paths are relative to the root, where the app is always served.
+const ASSETS: string[] = [...[...immutable, ...assets].map(({ path }) => `/${path}`), '/'];
 
 sw.addEventListener('install', (event) => {
 	event.waitUntil(
