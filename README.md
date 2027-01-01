@@ -182,7 +182,7 @@ weights without the review pipeline noticing.
 
 - Go 1.26.12+ (`go version`)
 - gcc / build-essential (required for `mattn/go-sqlite3` CGO)
-- Node 22+ / npm
+- Node 22.17+ / npm
 
 ## Running it
 
